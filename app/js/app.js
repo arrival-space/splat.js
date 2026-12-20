@@ -14,6 +14,7 @@ import { recordCaptureVideo, cameraSupported } from './camera.js';
 import { saveLastCapture, loadLastCapture } from './store.js';
 import { zipStore } from './zip.js';
 import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, API_BASE } from './arrival.js';
+import { readHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
 import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
 // official demo scenes on the wall that are not bundled presets (Garden, The Lab, Camping)
@@ -41,6 +42,10 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
 // (splat-js2, or ?v2 anywhere).
 const WALL_FIRST = /splat-js2/.test(location.pathname)
   || new URLSearchParams(location.search).has('v2');
+
+// ?embed=1: the arrival.space app's Video to 3D sent its files here to train
+// in its place (handoff.js) — no wall, no account; the splat goes back to it.
+const EMBED = new URLSearchParams(location.search).get('embed') === '1';
 
 // short first run (phones especially) — the done screen offers "+10k cycles"
 // which stretches the trainer's schedules and resumes. 20k, not 10k: with a
@@ -246,6 +251,7 @@ const S = {
   maxIters: INITIAL_ITERS,     // grows when the user continues training
   settings: loadSettings(),    // training knobs from the start-card panel
   gen: 0,                      // run generation — stale async work checks it
+  embed: null,                 // ?embed=1: the app's run { files, space, returnTo }
 };
 
 let vp, dev, chart, dchart, dvp;
@@ -317,6 +323,8 @@ function boot() {
   });
   $('btn-new').addEventListener('click', (e) => {
     e.stopPropagation();
+    // the app's run: Back is the way back to its Space, without a splat
+    if (S.embed) { leaveHandoff(S.embed); return; }
     // a shared creation holds nothing precious — Back is simply the way
     // home. When the visitor came from within the app, real history.back()
     // is better: the bfcache restores the feed with its scroll intact.
@@ -565,6 +573,7 @@ function boot() {
   };
   window.closeAbout = closeAbout;
   $('brand').addEventListener('click', () => {
+    if (S.embed) return;   // no front page in the app's run
     const atHome = !$('start').hidden && $('detail').hidden;
     if (atHome) openAbout();
     else location.href = 'index.html';
@@ -632,7 +641,8 @@ function boot() {
   requestAnimationFrame(loop);
 
   // a shared result: load it straight into the done-state viewer
-  if (mp.get('space')) restoreShared(mp.get('space'));
+  if (EMBED) startEmbed();
+  else if (mp.get('space')) restoreShared(mp.get('space'));
   else if (mp.get('model')) restoreSession({ url: mp.get('model'), reconUrl: mp.get('recon') });
   else mountWall();
   // ?admin: the community moderation sheet over the home wall
@@ -642,6 +652,18 @@ function boot() {
       onClose: () => { history.replaceState(null, '', location.pathname); showHome(); },
     })).catch((e) => flash(`Admin sheet failed: ${e.message}`, 8000));
   }
+}
+
+/** ?embed=1: the app's files go in as if dropped here — a video to its
+ *  frame picking, photos to Start training. Without them (opened by hand,
+ *  or the run already handed back) this is the plain front page. */
+async function startEmbed() {
+  const given = await readHandoff().catch(() => null);
+  if (!given) { location.replace('index.html'); return; }
+  S.embed = given;
+  document.documentElement.classList.add('embed');
+  $('start').hidden = true;
+  useOwnPhotos(given.files);
 }
 
 // WebGPU probe: navigator.gpu can EXIST while the adapter is unavailable
@@ -3204,6 +3226,29 @@ function renderControls() {
     more.title = 'Continue training — the schedules stretch to the longer run';
     more.addEventListener('click', continueTraining);
     c.appendChild(more);
+  }
+  if (S.embed) {
+    // the app's run: the splat goes back into its Space (handoff.js), where
+    // the app uploads and places it — no share, no upload from here
+    const put = document.createElement('button');
+    put.className = 'cbtn accent';
+    put.textContent = 'Put it in the Space';
+    put.title = 'Compress it to .sog and go back to the Space, which places it';
+    put.addEventListener('click', async () => {
+      put.disabled = true;
+      try {
+        const blob = await getSogBlob();
+        // named for what was filmed: the app's file, not this set's generic "Your video"
+        const name = `${S.embed.files[0].name.replace(/\.[^.]*$/, '')}.sog`;
+        await returnSplat(S.embed, new File([blob], name));
+      } catch (e) {
+        console.error(e);
+        put.disabled = false;
+        flash(`Could not hand it back: ${e.message}`, 8000);
+      }
+    });
+    c.appendChild(put);
+    return;
   }
   if (S.share) {
     // a shared creation is also a walkable arrival space — one click away

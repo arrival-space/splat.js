@@ -69,6 +69,10 @@ body {
   width: 1px; height: 18px; background: var(--line-2);
 }
 #btn-new:hover, #gh:hover, #discord:hover, #acct:hover { color: var(--accent); }
+/* ?embed=1, the app's run: Back (to the Space) always there, the site's own links and account not */
+.embed #btn-new[hidden] { display: inline-flex !important; }
+.embed #gh, .embed #discord, .embed #acct { display: none !important; }
+.embed .brand { cursor: default; }
 /* the account corner: "Login", or the signed-in visitor's picture and name */
 #acct { display: inline-flex; align-items: center; gap: 7px; }
 #acct .acct-av {
