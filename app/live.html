@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0e1112">
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<title>Splat.js — live scan</title>
+<style>
+  :root { --paper: #e6eceb; --dim: #93a1a0; --accent: #2fd4c1; --ink: #070909; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--paper); overflow: hidden;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; overscroll-behavior: none; user-select: none; -webkit-user-select: none; }
+  video, canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+  video { object-fit: cover; transition: opacity .5s; }
+  canvas { touch-action: none; }
+  #corners { pointer-events: none; }
+  #last { inset: auto auto calc(92px + env(safe-area-inset-bottom)) 16px; width: 34vw; max-width: 180px; height: auto;
+    border: 2px solid var(--accent); border-radius: 10px; pointer-events: none; }
+  .top { position: fixed; left: 0; right: 0; top: 0; padding: calc(10px + env(safe-area-inset-top)) 16px 24px; pointer-events: none;
+    background: linear-gradient(rgba(7, 9, 9, .75), rgba(7, 9, 9, 0)); text-align: center; }
+  #say { font-size: 17px; font-weight: 600; min-height: 1.45em; }
+  #photos { color: var(--accent); font-weight: 600; }
+  #err2 { color: #f2a03f; }
+  #numbers { font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre-wrap; }
+  .bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 24px 16px calc(18px + env(safe-area-inset-bottom));
+    display: flex; justify-content: center; gap: 12px; background: linear-gradient(rgba(7, 9, 9, 0), rgba(7, 9, 9, .75)); }
+  .btn { font: inherit; color: var(--paper); background: rgba(20, 26, 26, .9); border: 1px solid #2c3636; border-radius: 10px; padding: 12px 18px; }
+  .btn-accent { background: var(--accent); color: #06201d; border-color: var(--accent); font-weight: 600; }
+  .card { position: fixed; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(7, 9, 9, .92); }
+  .card > div { max-width: 460px; }
+  .card h1 { font-size: 20px; margin: 0 0 8px; }
+  .card p { color: var(--dim); margin: 0 0 14px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<video id="view" autoplay muted playsinline></video>
+<canvas id="cloud"></canvas>
+<canvas id="corners"></canvas>
+<canvas id="last" hidden></canvas>
+<div class="top"><div id="say"></div><div id="photos" hidden></div><div id="err2"></div><div id="numbers"></div></div>
+<div class="bottom" id="bottom" hidden>
+  <button class="btn" id="camera">Camera</button>
+  <button class="btn" id="again" hidden>Start over</button>
+  <button class="btn btn-accent" id="stop">Done</button>
+  <button class="btn" id="copy" hidden>Copy numbers</button>
+  <button class="btn btn-accent" id="splat" hidden></button>
+</div>
+<div class="card" id="start">
+  <div>
+    <h1>Live scan</h1>
+    <p>The place builds up as points on the screen while you walk, and the phone takes the photos by itself.
+      Orange has no photo from where you are yet: keep it in view until it turns. Start by moving sideways, slowly, and keep moving: turning on the spot shows it nothing new. If it loses the place, point back at something it has already seen. After Done the splat is made from the photos right here on the phone; nothing is uploaded.</p>
+    <button class="btn btn-accent" id="go">Start camera</button>
+    <p id="err" style="color: #f2a03f; margin-top: 14px"></p>
+    <p style="font: 11px ui-monospace, Menlo, Consolas, monospace"><span id="ver">dev build</span></p>
+  </div>
+</div>
+<script type="module" src="js/live.js"></script>
+</body>
+</html>

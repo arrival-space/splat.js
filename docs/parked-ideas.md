@@ -23,6 +23,10 @@ Speed cell base: `set=truck&iters=30000&seed=1&gtrecon=/scratch/truck_solve_nf80
 | SSAA training (`trainer.ssaa=2`) | +0.08 truck at 2.3× cost | photos | targets carry optical blur | opt-in; big win on synthetic (+1.5) |
 | Robust loss tile vote | negative on truck | no transient-splat decay | interaction with relocation | retest with `opadecay` |
 | Subgroup flush / lane spread / vec4 proj loads / zero-skip | slower or flat | 1.04 M truck, RTX 5080 | none found — genuine | leave |
+| Chain + Adam + SH-Adam in one kernel | 9.4 ms against 2.8 ms (12-22) | 1.04 M truck, RTX 5080, exact | none found: read-write SH access per splat instead of per row | leave |
+| SH weight decay | −0.03…−0.38 truck, +0.01 garden (12-22) | 10k / 350 k, on top of `lrFinal` | short runs overfit least | retest on a long run or few views |
+| Regulariser stop with relocation | +0.001 on top of `lrFinal` (12-22) | 10k / 350 k | the decay already ends the pull | leave |
+| Shuffled epochs | +0.00 on top of `lrFinal` (12-22) | truck 10k, one seed | chaos of ±0.07 between unpaired runs | several seeds if retested |
 | `relocTaper` | neutral, 16 % dead | 30k | none | leave; the stop at the anneal end covers it |
 | Aspect refinement on sparse sets | drifted to 1.045 on the statue | 34 photos, 2.5k features | feature starvation | consider locking below N images; measured ±0.5 on 3 views only |
 | Pixel-tolerance scaling with feature frame | neutral | statue | not the limiter | kept (correct in principle) |

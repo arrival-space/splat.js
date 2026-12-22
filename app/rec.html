@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0e1112">
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<title>Splat.js — capture recorder</title>
+<style>
+  :root { --paper: #e6eceb; --dim: #93a1a0; --accent: #2fd4c1; --ink: #070909; --warn: #f2a03f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--paper);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; overscroll-behavior: none; }
+  video { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  .hud { position: fixed; left: 0; right: 0; top: 0; padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+    font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; color: var(--paper);
+    background: linear-gradient(rgba(7, 9, 9, .78), rgba(7, 9, 9, 0)); pointer-events: none; }
+  .hud .warn { color: var(--warn); }
+  .bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 16px calc(18px + env(safe-area-inset-bottom));
+    display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px;
+    background: linear-gradient(rgba(7, 9, 9, 0), rgba(7, 9, 9, .8)); }
+  select, .btn { font: inherit; color: var(--paper); background: rgba(20, 26, 26, .9); border: 1px solid #2c3636;
+    border-radius: 10px; padding: 10px 14px; }
+  .btn-accent { background: var(--accent); color: #06201d; border-color: var(--accent); font-weight: 600; }
+  .btn:disabled { opacity: .45; }
+  .shutter { width: 72px; height: 72px; border-radius: 50%; border: 3px solid var(--paper); background: transparent;
+    display: grid; place-items: center; padding: 0; }
+  .shutter::after { content: ""; width: 54px; height: 54px; border-radius: 50%; background: #e5484d; transition: all .15s; }
+  .shutter[data-on="1"]::after { width: 26px; height: 26px; border-radius: 6px; }
+  .time { justify-self: end; font: 500 14px ui-monospace, Menlo, Consolas, monospace; }
+  .card { position: fixed; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(7, 9, 9, .92);
+    overflow: auto; }
+  .card > div { max-width: 460px; width: 100%; }
+  .card h1 { font-size: 20px; margin: 0 0 8px; }
+  .card p { color: var(--dim); margin: 0 0 14px; }
+  .card pre { font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-all;
+    background: #101515; border: 1px solid #222b2b; border-radius: 10px; padding: 10px; margin: 0 0 14px; max-height: 44vh; overflow: auto; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<video id="view" autoplay muted playsinline></video>
+<div class="hud" id="hud"></div>
+
+<div class="bottom" id="bottom" hidden>
+  <select id="label" aria-label="What is being recorded">
+    <option value="room">room</option>
+    <option value="orbit">object orbit</option>
+    <option value="outdoor">outdoor</option>
+    <option value="other">other</option>
+  </select>
+  <button class="shutter" id="rec" aria-label="Record"></button>
+  <span class="time" id="time">0:00</span>
+</div>
+
+<div class="card" id="start">
+  <div>
+    <h1>Capture recorder</h1>
+    <p>Records a walk with the back camera together with the phone's motion sensors, and measures what a live
+      tracker would cost on this device. Walk as you would to scan the place: sideways, slowly, 30 to 60 seconds.</p>
+    <div class="row"><button class="btn btn-accent" id="go">Start camera</button></div>
+    <p id="start-err" style="color: var(--warn); margin-top: 14px"></p>
+    <p style="font: 11px ui-monospace, Menlo, Consolas, monospace"><span id="ver">dev build</span></p>
+  </div>
+</div>
+
+<div class="card" id="done" hidden>
+  <div>
+    <h1 id="done-title">Recorded</h1>
+    <pre id="summary"></pre>
+    <div class="row">
+      <button class="btn btn-accent" id="upload">Upload</button>
+      <button class="btn" id="save">Save to this device</button>
+      <button class="btn" id="again">Record another</button>
+    </div>
+    <p id="status" style="margin-top: 14px"></p>
+    <pre id="links" hidden></pre>
+    <div class="row"><button class="btn" id="copy" hidden>Copy links</button></div>
+  </div>
+</div>
+
+<script type="module" src="js/rec.js"></script>
+</body>
+</html>

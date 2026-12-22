@@ -1,0 +1,343 @@
+// live.js — the live scan screen (live.html; docs/plan-live-capture-2026-12-03.md,
+// phase 2, first step): the place builds up as points, seen from the phone,
+// while the camera walks. It takes its own photographs; what they do not show from
+// here yet is orange, and after Done what they lack from anywhere on the walk. The
+// photographs are then kept on the device (store.js) and the app makes the splat.
+//
+// This page reads the camera and draws; live_worker.js does the rest.
+import { lockExposure } from './camera.js';
+import { PointView, orbit } from './pointview.js';
+import { saveLastCapture } from './store.js';
+
+const EDGE = 480;                 // the tracker's frame, long edge
+const ENOUGH = 12;                // photographs for a splat, at least (as for a video in app.js)
+const $ = (id) => document.getElementById(id);
+const view = $('view');
+
+const ms = { frame: [], pump: [], track: [], late: [], adjust: [], focal: [], dense: [], find: [], grab: [], jpeg: [], cover: [], there: [], back: [] };
+const at = (a, p) => (a.length ? [...a].sort((x, y) => x - y)[Math.floor(p * (a.length - 1))] : 0);
+const pair = (a) => `${at(a, 0.5).toFixed(0)}/${at(a, 0.95).toFixed(0)}`;
+
+let cloud, workers, stream, frame = null;      // frame: { w, h, f }
+let pump = null, busy = false, waiting = false, id = 0, last = 0, sent = new Map();
+let state = 'init', segment = 0, pose = null, everTracked = false, lost = 0, found = 0, keyframes = 0;
+let lostAt = 0;                   // when the place was lost, while it is
+const gaps = [];                  // seconds from each loss to being found again
+let views = [], nearest = null;   // the last keyframes' pictures [{ at, cv }] · how far the best search got while lost
+let turned = false, size = '';    // the phone is held the other way than at the start · the camera's picture
+const encoding = { n: 0, since: 0, ms: 0, skipped: 0 };   // photographs being encoded, how long, frames skipped meanwhile
+let want = false, best = null;     // the shutter wants the full picture · the best one so far (ImageBitmap)
+const grabs = new Map();          // frame id -> its full picture, on its way
+let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much of it is covered
+const skipped = { init: 0, tracking: 0, lost: 0 };
+let cameraOn = false, done = false;
+let review = null;                // after Done: { R, pivot, up, yaw, pitch, dist }
+
+const SAY = {
+  start: 'Move slowly sideways',
+  lost: 'Lost the place. Go back to this view',
+  turned: 'Turn the phone back the way it was',
+  again: 'Starting over. Move slowly sideways',
+  tracking: '',
+};
+
+// ---- frames in ----
+
+function onVideoFrame() {
+  if (done) return;
+  view.requestVideoFrameCallback(onVideoFrame);
+  const t = performance.now();
+  if (last) ms.frame.push(t - last);
+  last = t;
+  const vw = view.videoWidth, vh = view.videoHeight;
+  if (!vw) return;
+  if (frame && (vw > vh) !== (frame.w > frame.h)) { if (!turned) { turned = true; look(); } return; }
+  if (turned) { turned = false; look(); }
+  // frames come 17 to 50 ms apart: one that comes early waits for the last to be done
+  if (busy) {
+    if (waiting) { skipped[state]++; if (encoding.n) encoding.skipped++; }
+    waiting = true;
+    return;
+  }
+  take();
+}
+
+/** the picture the camera shows now, to the tracker */
+function take() {
+  const t = performance.now(), vw = view.videoWidth, vh = view.videoHeight;
+  waiting = false;
+  if (!frame) {
+    const s = EDGE / Math.max(vw, vh), w = Math.round(vw * s), h = Math.round(vh * s);
+    size = `${vw}x${vh}`;
+    startWorkers(w, h);
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    pump = cv.getContext('2d', { willReadFrequently: true });
+    $('last').width = w; $('last').height = h;
+  }
+  const { w, h } = frame;
+  pump.drawImage(view, 0, 0, w, h);
+  const rgba = pump.getImageData(0, 0, w, h).data.buffer;
+  ms.pump.push(performance.now() - t);
+  busy = true;
+  sent.set(++id, t);
+  if (want) grab(id);
+  workers.track.postMessage({ type: 'frame', id, time: t / 1000, rgba, held: want }, [rgba]);
+}
+
+// ---- photographs: live_worker.js says which frames (src/live/shutter.js) ----
+
+function grab(id) {
+  const t = performance.now();
+  grabs.set(id, createImageBitmap(view).then((b) => { ms.grab.push(performance.now() - t); return b; }, (e) => { console.error('grab', e); return null; }));
+}
+
+async function shot(id, s) {
+  want = !!s && s.want;
+  const picture = grabs.get(id);
+  grabs.delete(id);
+  if (!s && best) { best.then((b) => b && b.close()); best = null; }
+  if (picture && !(s && s.keep)) picture.then((b) => b && b.close());
+  if (!s) return;
+  if (s.keep) { if (best) best.then((b) => b && b.close()); best = picture; }
+  if (!s.close) return;
+  const photo = { id, segment, at: s.at, blob: null }, taken = best;
+  best = null;
+  photos.push(photo);
+  if (s.soft) soft++;
+  const bitmap = await taken;
+  if (!bitmap) return;
+  if (!encoding.n++) encoding.since = performance.now();
+  workers.photo.postMessage({ id, bitmap }, [bitmap]);
+}
+
+// ---- the picture to come back to when the place is lost ----
+
+/** the pump still holds this keyframe */
+function keepView() {
+  const cv = views.length < 10 ? document.createElement('canvas') : views.shift().cv;
+  cv.width = frame.w; cv.height = frame.h;
+  cv.getContext('2d').drawImage(pump.canvas, 0, 0);
+  views.push({ at: performance.now(), cv });
+}
+
+/** the last one from before it went wrong: a hand coming over the lens is in the newest */
+function showView() {
+  const v = views.filter((q) => q.at < performance.now() - 600).pop() || views[0];
+  if (v) $('last').getContext('2d').drawImage(v.cv, 0, 0);
+}
+
+function startWorkers(w, h) {
+  frame = { w, h, f: 0.8 * EDGE };
+  const mk = (role, extra, transfer) => {
+    const k = new Worker(new URL('./live_worker.js', import.meta.url), { type: 'module' });
+    k.onmessage = (e) => on[e.data.type](e.data);
+    k.onerror = (e) => { $('say').textContent = `${role}: ${e.message || 'worker failed'}`; };
+    k.postMessage({ type: 'start', role, w, h, ...extra }, transfer);
+    return k;
+  };
+  const a = new MessageChannel(), d = new MessageChannel();
+  workers = {
+    adjust: mk('adjust', { port: a.port2 }, [a.port2]),
+    dense: mk('dense', { port: d.port2 }, [d.port2]),
+    photo: mk('photo'),
+    track: mk('track', { adjust: a.port1, dense: d.port1 }, [a.port1, d.port1]),
+  };
+}
+
+const on = {
+  frame(m) {
+    busy = false;
+    (m.state === 'lost' ? ms.find : ms.track).push(m.ms);
+    const now = performance.now(), posted = sent.get(m.id);
+    ms.late.push(now - posted);
+    ms.there.push(m.began - performance.timeOrigin - posted - at(ms.pump, 0.5));
+    ms.back.push(performance.timeOrigin + now - m.ended);
+    sent.delete(m.id);
+    if (done) return;
+    if (m.segment !== segment) { segment = m.segment; cloud.clear(); photos = []; views = []; share = 0; }
+    if (m.lost > lost) { lostAt = now; nearest = null; showView(); }   // it can be found again within the same frame
+    if (m.searched && (!nearest || m.searched.agreed - nearest.agreed || m.searched.matched - nearest.matched) > 0) nearest = m.searched;
+    if (m.found > found) gaps.push((now - lostAt) / 1000);
+    state = m.state; lost = m.lost; found = m.found; keyframes = m.keyframes;
+    if (m.key) keepView();
+    frame.f = m.f;
+    if (state === 'tracking') { pose = { R: m.R, t: m.t }; everTracked = true; } else pose = null;
+    if (m.poses) cloud.poses = m.poses;
+    shot(m.id, m.shot);
+    drawCorners(m.corners);
+    look();
+    if (waiting && !turned) take();
+  },
+  photo(m) {
+    ms.jpeg.push(m.ms);
+    if (!--encoding.n) encoding.ms += performance.now() - encoding.since;
+    const p = photos.find((q) => q.id === m.id);
+    if (p) p.blob = m.blob;
+  },
+  cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; cloud.cover(m.parts); look(); } if (m.last) stopWorkers(); },
+  points(m) { ms.dense.push(m.ms); if (m.segment === segment) cloud.add(m, performance.now()); },
+  adjust(m) { (m.focal ? ms.focal : ms.adjust).push(m.ms); },
+};
+
+// ---- the screen ----
+
+/** which of the two pictures is up: the camera until there is a map, the cloud after */
+function look() {
+  const tracking = state === 'tracking';
+  view.style.opacity = done ? 0 : (!tracking || cameraOn) ? 1 : 0.12;
+  $('cloud').style.opacity = !done && cameraOn ? 0 : 1;
+  $('photos').hidden = !photos.length;
+  $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
+  $('camera').textContent = cameraOn ? 'Points' : 'Camera';
+  $('last').hidden = $('again').hidden = done || state !== 'lost';
+  $('say').textContent = done ? (cloud.count ? 'Orange: not photographed from everywhere you walked' : 'No points yet — reload and walk sideways') : SAY[turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+}
+
+function drawCorners(corners) {
+  const cv = $('corners'), c = cv.getContext('2d');
+  c.clearRect(0, 0, cv.width, cv.height);
+  if (!corners) return;
+  const s = Math.max(cv.width / frame.w, cv.height / frame.h);
+  c.fillStyle = '#2fd4c1';
+  for (const [x, y] of corners) {
+    c.beginPath();
+    c.arc(cv.width / 2 + (x - frame.w / 2) * s, cv.height / 2 + (y - frame.h / 2) * s, 2 * devicePixelRatio, 0, 7);
+    c.fill();
+  }
+}
+
+function numbers() {
+  return `${cloud.count} points · ${keyframes} keyframes · ${lost} lost, ${found} found${gaps.length ? ` after ${gaps.map((s) => s.toFixed(1)).join(', ')} s` : ''}\n${ms.frame.length ? (1000 / at(ms.frame, 0.5)).toFixed(0) : 0} fps · skipped ${skipped.init} before the map, ${skipped.tracking} in it, ${skipped.lost} lost\n` +
+    `ms (median/p95): camera ${pair(ms.pump)} · track ${pair(ms.track)} · on screen after ${pair(ms.late)} · to the worker ${pair(ms.there)} · back ${pair(ms.back)}\n` +
+    `adjust ${pair(ms.adjust)} · focal ${pair(ms.focal)} · points ${pair(ms.dense)} · search ${pair(ms.find)}${nearest ? `, best ${nearest.matched} matched, ${nearest.followed} followed, ${nearest.agreed} agreed` : ''}\nphotos ${photos.length}, ${soft} soft, ${(photos.reduce((s, p) => s + (p.blob ? p.blob.size : 0), 0) / 1e6).toFixed(0)} MB · grab ${pair(ms.grab)} · jpeg ${pair(ms.jpeg)}, ${(encoding.ms / 1000).toFixed(0)} s in all with ${encoding.skipped} skipped · cover ${pair(ms.cover)} · focal length ${frame ? (frame.f / EDGE).toFixed(3) : '—'}`;
+}
+
+function paint(now) {
+  requestAnimationFrame(paint);
+  if (!frame) return;
+  const p = review ? orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist) : pose;
+  cloud.draw(p, frame, now);
+}
+
+function resize() {
+  for (const id of ['cloud', 'corners']) {
+    $(id).width = Math.round(innerWidth * devicePixelRatio);
+    $(id).height = Math.round(innerHeight * devicePixelRatio);
+  }
+}
+
+// ---- after Done: look at it from anywhere ----
+
+function finish() {
+  done = true;
+  stream.getTracks().forEach((t) => t.stop());
+  // the last photographs are still being encoded, and the whole walk's cover is asked for
+  if (workers) { workers.track.postMessage({ type: 'end' }); setTimeout(stopWorkers, 3000); }
+  const poses = cloud.poses;
+  if (cloud.count) {
+    const from = pose || poses[poses.length - 1];
+    // up: against the pictures' own down, over the whole walk
+    const up = [0, 0, 0];
+    for (const { R } of poses) for (let k = 0; k < 3; k++) up[k] -= R[3 + k];
+    const n = Math.hypot(...up) || 1, { middle, radius } = cloud.extent();
+    review = { R: from.R, pivot: middle, up: up.map((v) => v / n), yaw: 0, pitch: 0, dist: 3 * radius };
+  }
+  drawCorners(null);
+  look();
+  $('camera').hidden = $('stop').hidden = true;
+  $('copy').hidden = false;
+  keepPhotos();
+}
+
+/** the photographs into the app's "last capture", where app.js (?capture=1) takes them from */
+async function keepPhotos() {
+  const go = $('splat');
+  if (photos.length < ENOUGH) { $('err2').textContent = `${photos.length} photos are too few for a splat. Reload and walk further.`; return; }
+  go.hidden = false; go.disabled = true;
+  go.textContent = `Saving ${photos.length} photos …`;
+  for (let i = 0; i < 50 && photos.some((p) => !p.blob); i++) await new Promise((r) => setTimeout(r, 100));   // the last are being encoded
+  // the focal length the scan arrived at, as the 35 mm-equivalent a photograph's EXIF would give
+  const { w, h, f } = frame, exif = { f35: f * 43.27 / Math.hypot(w, h) };
+  const files = photos.filter((p) => p.blob).map((p, i) => ({ name: `scan_${String(i + 1).padStart(4, '0')}.jpg`, blob: p.blob, exif }));
+  try {
+    await saveLastCapture({ kind: 'video', created: Date.now(), files });
+    go.textContent = 'Make the splat';
+    go.disabled = false;
+  } catch (e) {
+    console.error('save', e);
+    go.hidden = true;
+    $('err2').textContent = `This browser does not keep the photos: ${e && e.message}`;
+  }
+}
+
+function stopWorkers() {
+  for (const k of ['track', 'adjust', 'dense']) workers[k].terminate();
+}
+
+function dragging() {
+  const held = new Map();
+  let spread = 0;
+  const cv = $('cloud');
+  cv.addEventListener('pointerdown', (e) => { held.set(e.pointerId, [e.clientX, e.clientY]); spread = 0; cv.setPointerCapture(e.pointerId); });
+  const up = (e) => { held.delete(e.pointerId); spread = 0; };
+  cv.addEventListener('pointerup', up);
+  cv.addEventListener('pointercancel', up);
+  cv.addEventListener('pointermove', (e) => {
+    const was = held.get(e.pointerId);
+    if (!was || !review) return;
+    held.set(e.pointerId, [e.clientX, e.clientY]);
+    if (held.size === 1) {
+      review.yaw += (e.clientX - was[0]) * 0.006;
+      review.pitch = Math.max(-1.4, Math.min(1.4, review.pitch - (e.clientY - was[1]) * 0.006));
+    } else {
+      const [a, b] = [...held.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (spread) review.dist *= spread / d;
+      spread = d;
+    }
+  });
+  cv.addEventListener('wheel', (e) => { if (review) review.dist *= Math.exp(e.deltaY * 0.001); }, { passive: true });
+}
+
+// ---- start ----
+
+async function start() {
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+  });
+  view.srcObject = stream;
+  await view.play().catch(() => {});
+  if (!view.requestVideoFrameCallback) throw new Error('this browser has no requestVideoFrameCallback');
+  setTimeout(() => lockExposure(stream.getVideoTracks()[0]).catch(() => {}), 1200);
+  if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
+  $('start').hidden = true;
+  $('bottom').hidden = false;
+  look();
+  view.requestVideoFrameCallback(onVideoFrame);
+  setInterval(() => { $('numbers').textContent = numbers(); }, 500);
+}
+
+$('go').addEventListener('click', async () => {
+  $('go').disabled = true;
+  try {
+    cloud = cloud || new PointView($('cloud'));
+    await start();
+    requestAnimationFrame(paint);
+  } catch (e) {
+    console.error(e);
+    $('err').textContent = `Cannot start: ${e.message}`;
+    $('go').disabled = false;
+  }
+});
+$('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
+$('again').addEventListener('click', () => workers.track.postMessage({ type: 'restart' }));
+$('stop').addEventListener('click', finish);
+$('splat').addEventListener('click', () => { location.href = 'index.html?capture=1'; });
+$('copy').addEventListener('click', async () => {
+  const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
+  try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }
+});
+addEventListener('resize', resize);
+resize();
+dragging();

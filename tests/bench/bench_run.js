@@ -285,6 +285,8 @@ try {
         ...(Q.get('growuntil') ? { growUntil: +Q.get('growuntil') } : {}),
         ...(Q.get('relocuntil') ? { relocUntil: Q.get('relocuntil') === 'all' ? Infinity : +Q.get('relocuntil') } : {}),   // 'all' = relocate to the last step (pre-09-07 default)
         ...(Q.get('reloctaper') ? { relocTaper: +Q.get('reloctaper') } : {}),
+        ...(Q.get('lrfinal') ? { lrFinal: +Q.get('lrfinal') } : {}),   // end fraction of every non-position lr
+        ...(Q.get('lrfinalfrom') ? { lrFinalFrom: +Q.get('lrfinalfrom') } : {}),
         ...(Q.get('lrdecay') ? { lrDecayFrac: +Q.get('lrdecay') } : {}),
         ...(Q.get('lrdecaymax') ? { lrDecayMax: +Q.get('lrdecaymax') } : {}),   // iterations; 0 = no cap
       },

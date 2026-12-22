@@ -26,7 +26,7 @@ export function cameraSupported() {
 
 /** Try to freeze exposure + white balance at their current auto values.
  *  Returns a short human-readable summary of what could be locked. */
-async function lockExposure(track) {
+export async function lockExposure(track) {
   const caps = track.getCapabilities ? track.getCapabilities() : {};
   const locked = [];
   const wants = [];

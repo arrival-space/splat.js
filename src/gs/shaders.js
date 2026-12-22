@@ -22,11 +22,14 @@
 // exact: f_dc = (sigmoid(logit) - 0.5)/C0, f_rest_k = sh_k.
 // Per-frame projected layout (stride 16 f32):
 //   [0 meanX, 1 meanY, 2 depth, 3 conicA, 4 conicB, 5 conicC, 6 comp,
-//    7 opacity, 8-10 rgb, 11 visible flag, 12-14 cov2D (a,b,c), 15 radius]
+//    7 opacity, 8-10 rgb, 11 visible flag (0 = culled, else 1 + tile mask),
+//    12 conic-gradient normaliser, 13 tile box origin (x + 4096 y),
+//    14 tile box size (nx + 4096 ny), 15 radius]
 // Screen-space gradient accumulator (stride 16 atomic<i32>, fixed point):
 //   [0 dMeanX, 1 dMeanY, 2 dConicA, 3 dConicB, 4 dConicC, 5 dComp,
 //    6 dLogitOpacity, 7-9 dRGB]
-// Entry buffer (interleaved pairs): [2k] = depth key (f32 bits), [2k+1] = id.
+// Entry buffer (interleaved pairs): [2k] = depth key (f32 bits),
+// [2k+1] = id << 8 | reached 8x4 blocks of the tile (see makeScatterSrc).
 
 export const STRIDE = 16;
 export const TILE = 16;
@@ -159,6 +162,8 @@ fn shDir(v: vec3f) -> vec3f {
 }
 @group(0) @binding(0) var<uniform> cam: Cam;
 const TILEF = ${TILE}.0;
+const MASKT = 23u;                    // tile boxes up to this many tiles carry a mask
+const MASKALL = (1u << MASKT) - 1u;   // 1 + mask stays exact in f32
 const SHSORT = ${SHARED_SORT}u;
 override ENTCAP: u32 = ${ENTRIES_CAP}u;
 override FIXED: f32 = ${FIXED.toExponential()}; // gradient fixed-point scale (opts.gradFixed probes precision)
@@ -262,6 +267,22 @@ fn computeGeom(pbase: u32) -> Geom {
 `;
 
 // Pass 1: project each splat and COUNT the tiles it touches.
+// REACH_FN: can the splat's exponent get to eMax or below on the pixel centres
+// lo..hi (relative to its mean)? The minimum is 0 if the mean lies inside, else
+// on one of the (at most two) edges facing it.
+const REACH_FN = /* wgsl */ `
+fn reaches(lo: vec2f, hi: vec2f, A: f32, B: f32, C: f32, eMax: f32) -> bool {
+  let e = clamp(vec2f(0.0), lo, hi);
+  let p = vec2f(e.x, clamp(-B * e.x / C, lo.y, hi.y));
+  let q = vec2f(clamp(-B * e.y / A, lo.x, hi.x), e.y);
+  let ep = 0.5 * (A * p.x * p.x + C * p.y * p.y) + B * p.x * p.y;
+  let eq = 0.5 * (A * q.x * q.x + C * q.y * q.y) + B * q.x * q.y;
+  // slack: f32 cancellation grows with the terms on long thin splats
+  let far = max(abs(lo), abs(hi));
+  let slack = 1e-3 + 1e-6 * (A * far.x * far.x + C * far.y * far.y);
+  return min(ep, eq) <= eMax + slack;
+}
+`;
 // dc: 'sigmoid' (legacy bounded DC) | 'sh' (v2: standard unbounded SH-DC,
 // col = C0*dc + 0.5 — matches the PLY convention directly)
 export const makeProjectSrc = (E = DEFAULT_E_CUT, A = DEFAULT_A_MIN, RC = 1.0, shDeg = 0, dc = 'sigmoid', D = 0.3, C = true, RB = false) =>
@@ -270,7 +291,7 @@ export const makeProjectSrc = (E = DEFAULT_E_CUT, A = DEFAULT_A_MIN, RC = 1.0, s
 @group(0) @binding(2) var<storage, read_write> proj: array<f32>;
 @group(0) @binding(3) var<storage, read_write> tileCnt: array<atomic<u32>>;
 ` + (shDeg > 0 ? `@group(0) @binding(4) var<storage, read> sh: array<f32>;\n` : '')
-  + GEOM_FNS + (shDeg > 0 ? shFns(shDeg) : '') + /* wgsl */ `
+  + GEOM_FNS + REACH_FN + (shDeg > 0 ? shFns(shDeg) : '') + /* wgsl */ `
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
@@ -354,8 +375,6 @@ ${shDeg > 0 ? /* wgsl */ `
   // the fixed-point accumulators O(1)), the chain pass divides it back out.
   // Computed once here instead of per pixel-splat pair (speed plan #3).
   proj[b + 12u] = 1.0 / (1.0 + mid + disc);
-  proj[b + 13u] = bx;   // binning half-extents (scatter walks the same tiles)
-  proj[b + 14u] = by;
   proj[b + 15u] = rad;
 
   let tilesX = u32(cam.size.z);
@@ -364,9 +383,33 @@ ${shDeg > 0 ? /* wgsl */ `
   let tx1 = u32(clamp(floor((mx + bx) / TILEF), 0.0, f32(tilesX - 1u)));
   let ty0 = u32(clamp(floor((my - by) / TILEF), 0.0, f32(tilesY - 1u)));
   let ty1 = u32(clamp(floor((my + by) / TILEF), 0.0, f32(tilesY - 1u)));
+  let nx = tx1 - tx0 + 1u;
+  let ny = ty1 - ty0 + 1u;
+  // Boxes up to MASKT tiles carry a bit per tile: can the splat reach a pixel
+  // centre in it? Only the conic decides, the quantity the render evaluates —
+  // the box comes from the covariance, and on a long needle the two disagree by
+  // a percent (cancellation in the determinant), enough to lose a tip pixel.
+  // The test runs HERE only and scatter reads its verdict: evaluating it twice
+  // could round differently and break the segment sizes the count promises.
+  var mask = MASKALL;
+  if (RECTBIN && nx * ny <= MASKT) {
+    let A = cd * inv; let B = -g.vb * inv; let C = ad * inv;
+    mask = 0u;
+    for (var k = 0u; k < nx * ny; k++) {
+      let lo = vec2f(f32(tx0 + k % nx), f32(ty0 + k / nx)) * TILEF + 0.5 - vec2f(mx, my);
+      if (reaches(lo, lo + TILEF - 1.0, A, B, C, eMax)) { mask |= 1u << k; }
+    }
+  }
+  // plain integers below 2^24, exact in f32 (bit patterns are not: a NaN or a
+  // denormal may be rewritten on the way through an f32 buffer)
+  proj[b + 11u] = f32(1u + mask);            // still > 0.5: visible
+  proj[b + 13u] = f32(tx0 + ty0 * 4096u);    // tile box origin
+  proj[b + 14u] = f32(nx + ny * 4096u);      // tile box size
+  var k = 0u;
   for (var ty = ty0; ty <= ty1; ty++) {
     for (var tx = tx0; tx <= tx1; tx++) {
-      atomicAdd(&tileCnt[ty * tilesX + tx], 1u);
+      if (k >= MASKT || (mask & (1u << k)) != 0u) { atomicAdd(&tileCnt[ty * tilesX + tx], 1u); }
+      k++;
     }
   }
 }
@@ -431,9 +474,30 @@ fn main(@builtin(local_invocation_index) li: u32) {
 }
 `;
 
-// Pass 3: scatter (depthKey, id) pairs into each splat's tiles (bounds from
-// the proj buffer, identical to the count pass).
-export const SCATTER_SRC = CAM_STRUCT + /* wgsl */ `
+// Pass 3: scatter (depthKey, id << 8 | blocks) pairs into each splat's tiles
+// (the box and mask projection wrote). blocks has a bit per 8x4-pixel block of
+// the tile the splat can reach: the render walks the tile list per pixel, and a
+// block's 32 pixels skip a splat on one bit instead of 32 ellipse tests. The id
+// sits above the bits, so the sort's id tie-break is unchanged. 24-bit ids:
+// 16.7 M splats, above any capacity the per-splat buffers allow.
+export const makeScatterSrc = (E = DEFAULT_E_CUT, A = DEFAULT_A_MIN) => CAM_STRUCT + cutConsts(E, A) + /* wgsl */ `
+// REACH_FN's test for the four 8x4 blocks stacked in one half of a tile (bits
+// 0, 2, 4, 6); x, y = the half's first pixel centre relative to the mean
+fn column(x: f32, y: f32, A: f32, B: f32, C: f32, rx: f32, ry: f32, eMax: f32) -> u32 {
+  let y0 = vec4f(y, y + 4.0, y + 8.0, y + 12.0);
+  let y1 = y0 + 3.0;
+  let ex = clamp(0.0, x, x + 7.0);
+  let ey = clamp(vec4f(0.0), y0, y1);
+  let py = clamp(vec4f(ry * ex), y0, y1);
+  let qx = clamp(rx * ey, vec4f(x), vec4f(x + 7.0));
+  let ep = 0.5 * (A * ex * ex + C * py * py) + B * ex * py;
+  let eq = 0.5 * (A * qx * qx + C * ey * ey) + B * qx * ey;
+  let fx = max(abs(x), abs(x + 7.0));
+  let fy = max(abs(y), abs(y + 15.0));
+  let lim = eMax + 1e-3 + 1e-6 * (A * fx * fx + C * fy * fy);
+  return dot(select(vec4u(0u), vec4u(1u, 4u, 16u, 64u), min(ep, eq) <= vec4f(lim)), vec4u(1u));
+}
+
 @group(0) @binding(1) var<storage, read> proj: array<f32>;
 @group(0) @binding(2) var<storage, read_write> tileCursor: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> entries: array<u32>;
@@ -445,27 +509,32 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   if (i >= u32(cam.size.w)) { return; }
   let b = i * 16u;
   if (proj[b + 11u] <= 0.0) { return; }
-  let mx = proj[b];
-  let my = proj[b + 1u];
-  let bx = proj[b + 13u];   // binning half-extents written by projection
-  let by = proj[b + 14u];   // (= rad, or the per-axis ellipse extents with rectBin)
   let key = bitcast<u32>(proj[b + 2u]); // positive depth: bits are monotonic
-
   let tilesX = u32(cam.size.z);
-  let tilesY = u32(ceil(cam.size.y / TILEF));
-  let tx0 = u32(clamp(floor((mx - bx) / TILEF), 0.0, f32(tilesX - 1u)));
-  let tx1 = u32(clamp(floor((mx + bx) / TILEF), 0.0, f32(tilesX - 1u)));
-  let ty0 = u32(clamp(floor((my - by) / TILEF), 0.0, f32(tilesY - 1u)));
-  let ty1 = u32(clamp(floor((my + by) / TILEF), 0.0, f32(tilesY - 1u)));
-  let numTiles = tilesX * tilesY;
-  for (var ty = ty0; ty <= ty1; ty++) {
-    for (var tx = tx0; tx <= tx1; tx++) {
+  let org = u32(proj[b + 13u]);   // the tile box and mask projection wrote
+  let box = u32(proj[b + 14u]);
+  let mask = u32(proj[b + 11u]) - 1u;
+  let tx0 = org % 4096u; let tx1 = tx0 + box % 4096u;
+  let ty0 = org / 4096u; let ty1 = ty0 + box / 4096u;
+  let mean = vec2f(proj[b], proj[b + 1u]);
+  let A = proj[b + 3u]; let B = proj[b + 4u]; let C = proj[b + 5u];
+  let eMax = min(E_CUT, log(max(proj[b + 7u] * proj[b + 6u] / A_MIN, 1.0001)));
+  let rx = -B / A;
+  let ry = -B / C;
+  var k = 0u;
+  for (var ty = ty0; ty < ty1; ty++) {
+    for (var tx = tx0; tx < tx1; tx++) {
+      let on = k >= MASKT || (mask & (1u << k)) != 0u;
+      k++;
+      if (!on) { continue; }
       let t = ty * tilesX + tx;
       // zero-length segments (budget-dropped tiles) take no entries
       if (tileStart[t + 1u] == tileStart[t]) { continue; }
+      let lo = vec2f(f32(tx), f32(ty)) * TILEF + 0.5 - mean;
+      let blocks = column(lo.x, lo.y, A, B, C, rx, ry, eMax) | (column(lo.x + 8.0, lo.y, A, B, C, rx, ry, eMax) << 1u);
       let pos = atomicAdd(&tileCursor[t], 1u);
       entries[2u * pos] = key;
-      entries[2u * pos + 1u] = i;
+      entries[2u * pos + 1u] = (i << 8u) | blocks;
     }
   }
 }
@@ -473,7 +542,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
 // Pass 4: sort each tile segment front-to-back (key asc, id tie-break).
 // Fast path: bitonic in shared memory (<= SHSORT entries). Large segments:
-// bitonic in global memory over the pow2-padded segment.
+// the same network over the pow2-padded segment, block by block in shared memory.
 export const SORT_SRC = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> tileStart: array<u32>;
 @group(0) @binding(1) var<storage, read> tileCursor: array<u32>;
@@ -482,6 +551,33 @@ export const SORT_SRC = /* wgsl */ `
 const SHSORT = ${SHARED_SORT}u;
 var<workgroup> sk: array<u32, ${SHARED_SORT}>;
 var<workgroup> sv: array<u32, ${SHARED_SORT}>;
+
+fn loadBlock(li: u32, at: u32) {
+  for (var i = li; i < SHSORT; i += 256u) {
+    sk[i] = entries[2u * (at + i)];
+    sv[i] = entries[2u * (at + i) + 1u];
+  }
+}
+fn storeBlock(li: u32, at: u32) {
+  for (var i = li; i < SHSORT; i += 256u) {
+    entries[2u * (at + i)] = sk[i];
+    entries[2u * (at + i) + 1u] = sv[i];
+  }
+}
+// one compare-exchange stage (merge size k, stride j) of the block at offset o
+fn blockStage(li: u32, o: u32, k: u32, j: u32) {
+  for (var i = li; i < SHSORT; i += 256u) {
+    let l = i ^ j;
+    if (l > i) {
+      let asc = ((o + i) & k) == 0u;
+      let gt = sk[i] > sk[l] || (sk[i] == sk[l] && sv[i] > sv[l]);
+      if (gt == asc) {
+        let tk = sk[i]; sk[i] = sk[l]; sk[l] = tk;
+        let tv = sv[i]; sv[i] = sv[l]; sv[l] = tv;
+      }
+    }
+  }
+}
 
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) wg: vec3u,
@@ -532,7 +628,12 @@ fn main(@builtin(workgroup_id) wg: vec3u,
     return;
   }
 
-  // ---- global-memory bitonic over the pow2-padded segment ----
+  // ---- hybrid bitonic over the pow2-padded segment ----
+  // The network is the plain global bitonic one; only where it runs differs.
+  // Every stage with a stride below SHSORT stays inside one SHSORT block, so a
+  // block is loaded once, takes all its stages in shared memory and is written
+  // back; storage only sees the strides >= SHSORT (6 passes for 16k entries,
+  // where the all-global version made 105).
   for (var i = li; i < segCap; i += 256u) {
     if (i >= cnt) {
       entries[2u * (s + i)] = 0xFFFFFFFFu;
@@ -540,8 +641,20 @@ fn main(@builtin(workgroup_id) wg: vec3u,
     }
   }
   storageBarrier();
-  for (var k = 2u; k <= segCap; k = k << 1u) {
-    for (var j = k >> 1u; j > 0u; j = j >> 1u) {
+  for (var o = 0u; o < segCap; o += SHSORT) {
+    loadBlock(li, s + o);
+    workgroupBarrier();
+    for (var k = 2u; k <= SHSORT; k = k << 1u) {
+      for (var j = k >> 1u; j > 0u; j = j >> 1u) {
+        blockStage(li, o, k, j);
+        workgroupBarrier();
+      }
+    }
+    storeBlock(li, s + o);
+  }
+  storageBarrier();
+  for (var k = SHSORT << 1u; k <= segCap; k = k << 1u) {
+    for (var j = k >> 1u; j >= SHSORT; j = j >> 1u) {
       for (var i = li; i < segCap; i += 256u) {
         let l = i ^ j;
         if (l > i) {
@@ -559,6 +672,16 @@ fn main(@builtin(workgroup_id) wg: vec3u,
       }
       storageBarrier();
     }
+    for (var o = 0u; o < segCap; o += SHSORT) {
+      loadBlock(li, s + o);
+      workgroupBarrier();
+      for (var j = SHSORT >> 1u; j > 0u; j = j >> 1u) {
+        blockStage(li, o, k, j);
+        workgroupBarrier();
+      }
+      storeBlock(li, s + o);
+    }
+    storageBarrier();
   }
 }
 `;
@@ -719,14 +842,18 @@ fn atomAddW(idx: u32, v: f32) {
 // gradient quantum, worst exactly where residuals are small; round() is
 // zero-mean. (The PSNR accumulator already dithers for the same reason.)
 
-@compute @workgroup_size(16, 16)
-fn main(@builtin(global_invocation_id) g: vec3u,
-        @builtin(workgroup_id) wid: vec3u,
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) wid: vec3u,
         @builtin(local_invocation_index) li: u32) {
+  // lanes run through the tile block by block (8x4 pixels = 32 lanes), so the
+  // lanes of a subgroup look at the same splats
+  let block = li >> 5u;
+  let g = wid.xy * ${TILE}u + vec2u((li & 7u) + (block & 1u) * 8u, ((li >> 3u) & 3u) + (block >> 1u) * 4u);
+  let blockBit = 1u << block;
 ${tileGrad ? `  sgPart = li % ${P}u;` : ''}${K > 1 ? '  sgBase = 0u;' : ''}
   let W = u32(cam.size.x);
   let H = u32(cam.size.y);
-${camGrad ? '' : `  // camera gradients compiled out: keep gradCam statically referenced so the
+${camGrad || mode >= 2 ? '' : `  // camera gradients compiled out: keep gradCam statically referenced so the
   // 'auto' pipeline layout still has binding 8 (the bind groups pass it)
   if (cam.size.x < 0.0) { camAdd(0u, 0.0); }`}
 ${tileGrad ? '  let pxOk = g.x < W && g.y < H;' : '  if (g.x >= W || g.y >= H) { return; }'}
@@ -756,7 +883,9 @@ ${mode >= 2 ? /* wgsl */ `
   for (var k = segS; k < segE; k++) {
     if (entries[2u * k] == 0xFFFFFFFFu) { break; } // segment padding
     end = k + 1u;
-    let i = entries[2u * k + 1u];
+    let ev = entries[2u * k + 1u];
+    if ((ev & blockBit) == 0u) { continue; }
+    let i = ev >> 8u;
     let b = i * 16u;
     let d = px - vec2f(proj[b], proj[b + 1u]);
     // cut at the BINNED radius too: when rad hits the RADCL clamp the splat
@@ -930,9 +1059,10 @@ ${tileGrad ? /* wgsl */ `
     var q5 = 0.0; var q6 = 0.0; var q7 = 0.0; var q8 = 0.0; var q9 = 0.0;
     var q10 = 0.0; var q11 = 0.0; var q12 = 0.0;
 ` : ''}
-    let i = entries[2u * (kk - 1u) + 1u];
+    let ev = entries[2u * (kk - 1u) + 1u];
+    let i = ev >> 8u;
     let b = i * 16u;
-${tileGrad ? '    if (lossOk && kk <= end) {' : '    {'}
+${tileGrad ? '    if (lossOk && kk <= end && (ev & blockBit) != 0u) {' : '    if ((ev & blockBit) != 0u) {'}
     let d = px - vec2f(proj[b], proj[b + 1u]);
     let cA = proj[b + 3u];
     let cB = proj[b + 4u];
@@ -1031,7 +1161,7 @@ ${K > 1 ? /* wgsl */ `
       if (kk0 > segS + k) {
         var v = 0;
         for (var pp = 0u; pp < ${P}u; pp++) { v += atomicLoad(&sg[k * ${NS * P}u + slot * ${P}u + pp]); }
-        if (v != 0) { atomicAdd(&gradP[entries[2u * (kk0 - k - 1u) + 1u] * 16u + slot], v); }
+        if (v != 0) { atomicAdd(&gradP[(entries[2u * (kk0 - k - 1u) + 1u] >> 8u) * 16u + slot], v); }
       }
     }
 ` : /* wgsl */ `
@@ -1153,8 +1283,8 @@ ${camGrad ? '' : `  // camera gradients compiled out: keep gradCam statically re
     gp[3] *= cdenorm;
     gp[4] *= cdenorm;
   }
-  for (var k = 0u; k < 16u; k++) { gradF[b + k] = 0.0; }
-${shDeg > 0 ? /* wgsl */ `
+${compact ? '' : '  for (var k = 0u; k < 16u; k++) { gradF[b + k] = 0.0; } // compact: every listed row is written below'}
+${shDeg > 0 && !compact ? /* wgsl */ `
   let sbz = i * ${3 * shRestCoefs(shDeg)}u;
   for (var k = 0u; k < ${3 * shRestCoefs(shDeg)}u; k++) { shGrad[sbz + k] = 0.0; }` : ''}
   if (proj[b + 11u] <= 0.0) { return; }
@@ -1395,15 +1525,12 @@ ${shDeg > 0 ? /* wgsl */ `
     var D = shBasisGrad(v);
     let aK = shActiveK();
     let sb = i * ${3 * shRestCoefs(shDeg)}u;
-    var col = sCol;
-    for (var k = 0u; k < aK; k++) {
-      col += vec3f(sh[sb + k], sh[sb + SHK + k], sh[sb + 2u * SHK + k]) * Y[k];
-    }
     // clamp-at-zero gate: a channel clamped in the forward has no gradient
+    // (projection stored the clamped color, no need to sum the bands again)
     dRGB *= vec3f(
-      select(0.0, 1.0, col.x > 0.0),
-      select(0.0, 1.0, col.y > 0.0),
-      select(0.0, 1.0, col.z > 0.0));
+      select(0.0, 1.0, proj[b + 8u] > 0.0),
+      select(0.0, 1.0, proj[b + 9u] > 0.0),
+      select(0.0, 1.0, proj[b + 10u] > 0.0));
     var gv = vec3f(0.0);
     for (var k = 0u; k < aK; k++) {
       shGrad[sb + k] = dRGB.x * Y[k];
@@ -1412,6 +1539,7 @@ ${shDeg > 0 ? /* wgsl */ `
       let w = dRGB.x * sh[sb + k] + dRGB.y * sh[sb + SHK + k] + dRGB.z * sh[sb + 2u * SHK + k];
       gv += w * D[k];
     }
+${compact ? '    for (var k = aK; k < SHK; k++) { shGrad[sb + k] = 0.0; shGrad[sb + SHK + k] = 0.0; shGrad[sb + 2u * SHK + k] = 0.0; }' : ''}
     // dL/dp through the view direction: u = (p - cam)/|p - cam|, and with
     // horizontal SH v = h/|h|, h = u - up (up . u). The chain is
     // (I - u u^T)/|u| . (I - up up^T) . (I - v v^T)/|h| . gv — before 2026-09-15

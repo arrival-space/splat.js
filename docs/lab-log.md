@@ -4,6 +4,265 @@ What we tried, what it did, what it cost. Newest first. PSNR numbers are
 held-out (eval8) unless noted; "noise band" on repeated truck 40k runs is
 about ±0.1 dB.
 
+## 2026-12-22 (live capture: the first phone walk, and the screen that shows it building up)
+
+**The first phone recording** (iPhone, Safari 26.6, 1080x1920 at 30 fps, a
+24-s loop round the desks). On the phone: pump 10 ms, gray + pyramid + KLT +
+corners 4 ms, so 14 ms a frame against the 40 ms stop rule; motion events at
+59 Hz; SIFT 313 ms at 640 px and 607 ms at 960. The pose solve has not been
+timed there. Replayed on the desktop and graded against COLMAP (92 of 92
+frames, focal 0.742 x the long edge): first pose after 1.0 s, never lost, ATE
+0.66–1.02 % over four runs, the focal at 0.726–0.738 from starts of 0.5–0.8. At
+15 fps 0.56 %; at 10 fps the map was lost twice.
+
+**Adjustments off the tracker's thread** (`opts.adjust`). Holding keyframes back
+while one ran lost the map as soon as a focal adjustment took 30 frames. Now
+keyframes go on, and what was added meanwhile moves with the last keyframe the
+adjustment knew (`_follow`): 0.47–1.26 % with local / focal results up to
+3 / 30 frames late, one loss at 5 / 60.
+
+**Points for the screen** (`src/live/dense.js`): each keyframe's strongest
+gradient per 4-px cell, searched along the epipolar line in an earlier keyframe
+(7x7 ZNCC), checked in a third, dropped where an earlier keyframe already has a
+point. 35 k points for the walk where the tracker's map has 4.8 k. Display only.
+
+**The live screen** (`app/live.html`, `live.js`, `live_worker.js`,
+`pointview.js`; https://nightly.arrival.space/splatjs/rec/live.html): first
+person, the camera picture faint behind the points, an orbit view after Done.
+Headless Chrome with the recording as its camera, median / p95: track 4 / 7 ms,
+frame to pose 8 / 12, local adjustment 20 / 28, focal 145 / 159, points
+54 / 72. No photographs yet.
+
+**On the iPhone** (iOS 26.6.1, one walk, 80 keyframes, 27.7 k points): 30 fps,
+camera 10 / 12 ms, track 6 / 11, frame to pose 17 / 22, local adjustment 18 / 47,
+focal 144 / 220, points 96 / 173, focal length 0.722. It lost the map once, and
+then still started over from nothing.
+
+**Finding the place again** (`src/live/place.js`, `LiveTracker._find`): a lost
+map with 8 keyframes or more is kept. Every other frame is compared with the five
+keyframes whose thumbnails look most like it, the last one and three others in
+turn: corners + BRIEF, P3P in a RANSAC, then the keyframe's map points followed by
+KLT from its picture into this one. Believed at 30 points and 40 % of those
+followed. The screen shows the last keyframe's picture to go back to, and a Start
+over button. A keyframe costs the scan only a copy of its picture; its corners are
+found when it is first searched for.
+
+| walk blacked out at (s) | in the map again at | poses on | ATE |
+|---|---|---|---|
+| never | | 96 % | 1.16 % |
+| 8–9 | 15.5 (the walk's next pass there) | 65 % | 0.48 % |
+| 14–17 | 17.0 | 84 % | 0.43 % |
+| 0.3 s at 4, 7, 10, 13, 16, 19 | at once ×4, after 0.1 and 0.7 s | 85 % | 0.37 % |
+
+Single frames next to a keyframe (view direction and position; roll and occlusion
+not counted): 19 of 27 and 18 of 34 found. Never a wrong one: 0 of 268 mirrored
+frames of the same room and frames of another video. 74 ms a search on the
+desktop with four of them running; not timed on the phone.
+
+What did not work: BRIEF taken at the tracker's own corners (the detector's lie
+3 px beside them: 1 in 5 matches on the very same frame), and a second proposal
+for blurred frames (thumbnails laid over each other, points followed from that
+offset): 2 more of 94 single frames, no replay found earlier, twice the time.
+After a loss the first keyframe adjusts only with those after it.
+
+**The scan takes its own photographs** (`src/live/shutter.js`): one is due when
+the points in view stand more than 0.07 of the picture's short edge away from
+where every photograph so far shows them; the sharpest of three frames is taken.
+Spacing is the solver's business, not the splat's. Solved from the photographs
+alone (24 s walk, standard tier, video gates):
+
+| step | photographs | placed |
+|---|---|---|
+| 0.05 | 104 | 104 |
+| 0.07 | 81 | 81 |
+| 0.085 | 72 | 72 |
+| 0.1 | 59 | 38 |
+| 0.15 | 40 | 16 |
+
+With 12 other frames of the walk in the solve 0.1 places all 71: test frames
+bridge gaps, so a spacing has to be judged without them. A budget that widens
+the step as photographs pile up runs into the same cliff and is out; long scans
+are therefore over the phone's 140-photograph cap, open.
+
+**What "photographed well enough" means** (`src/live/coverage.js`). Three thin
+photo sets of the walk (24, 12, 20 of 71 frames, known poses, 4k iterations, cap
+300 k) and the error of the splat at 103 k textured points of the frames left out:
+
+| angle at the point to the nearest photograph | 0–2° | 2–4° | 4–7° | 7–11° | 11–16° | 16–25° | > 25° |
+|---|---|---|---|---|---|---|---|
+| dB, all | 25.1 | 23.5 | 22.3 | 21.1 | 19.1 | 16.7 | 13.7 |
+
+Nearly monotone in each set (one step of 0.3 dB goes the other way). The rule planned before it, number of photographs and
+how far apart they are, says next to nothing within a set (rank correlation with
+the error 0.01–0.06 and 0.08–0.13, against 0.16–0.33 for the angle). Within 10°
+of a photograph against not: 24.2 / 21.6, 20.7 / 17.5, 24.1 / 18.2 dB. So a spot
+is done when it was photographed from within 10° of the direction of every place
+stood at that it shows from. While walking the colour asks only about the place
+the camera is at; asked about the whole walk, points stayed orange that one was
+looking straight at. The percentage and the view after Done are the whole walk:
+70 % on the recording. What hides what is judged from textured points only, so a
+blank screen or wall hides nothing and some of that orange is not real.
+
+Chrome with the recording: 98 photographs, 25 MB, 30 fps kept, grab 1 / 3 ms,
+JPEG 12 / 15, colours 6 / 17.
+
+End to end, the photographs that page took of the recording: 100 of 100 placed
+when solved alone, 96 of 96 for the original video frames of the same moments.
+Trained (up to 7k iterations, 12 other frames held out, solved together with
+them, one run each):
+
+| photographs | n | iterations | splats | dB |
+|---|---|---|---|---|
+| every 8th frame of the walk | 87 | 6,990 | 238 k | **29.18** |
+| the moments the page chose, original frames | 96 | 6,645 | 264 k | 28.48 |
+| the page's own JPEGs | 100 | 5,670 | 253 k | 24.39 |
+
+The last row is not a loss of the page: Chrome's fake camera shows the MJPEG with
+more contrast (dark -14, bright +19 of 255) and the held-out frames do not have
+that. The first two are the comparison, and the shutter does NOT beat an even
+spacing: 0.7 dB behind with 9 more photographs. It leaves 7 gaps over 12 frames
+(longest 23, offline too), every 8th frame leaves one; the held-out frames in two
+such gaps (11 + 12 and 12 + 10 frames to the nearest photographs) lose 3.1 and
+3.4 dB. Others lose as much without one (-3.8, -2.7) or gain it (+3.8), so
+one run does not settle it. To try: a longest time between photographs
+while the camera moves.
+
+**Second time on the iPhone** (152 keyframes, 124 photographs, 72 MB, 30 fps):
+lost once and NOT found in some 90 tries (search 80 / 91 ms); 207 frames skipped
+in the map, against 105 on the first screen without photographs; on screen after
+20 / 95 ms though the camera read is 11 / 12 and tracking 8 / 18. JPEG 90 / 98.
+What view the phone was held at while lost is not known.
+
+Rebuilt from the first recording (a hand over the lens for a second, then the last
+view again, turned and scaled, with noise and the exposure settling), six
+places in the walk:
+
+- the hand itself becomes 1 or 2 keyframes before the map is lost, and the newest
+  was the picture to go back to. The screen now shows the last one from 0.6 s
+  before the loss.
+- turned 20°, or a quarter further away: found 6 of 6. A third closer: 4 of 6; 18°
+  and a quarter closer: 4 of 6. Two causes. The patches followed from the
+  keyframe have another size: its picture is now turned and scaled to the view
+  first (affine, from the points), 18° and closer 6 of 6. And corners on the
+  keyframe were described at one size only, now at several.
+- both together, single frames of the real walk after 12 s of map: 18 of 34 found
+  before, 24 after; a third closer, four places: 2 before, 3 after, half closer is
+  still mostly not found. False places: 0 in 804 tries (mirrored room, two other
+  videos, maps of 6, 12 and 18 s).
+- no gain from more features (1300), a looser match test (0.92, 85 bits), or
+  leaving out the suppression across sizes.
+
+Skipped frames are not what loses the map: with 119 or 261 of 733 frames dropped in
+runs of 1 to 3 (`replay --skip`) the walk is never lost; a steady 10 fps loses it. Looking
+for a corner where it was heading instead of where it was did not help (steady 10
+fps: 3 losses against 1) and is out. Why the phone skips is open. The numbers now
+say how long a frame waits on the way to the worker and back, and how many were
+skipped while a JPEG was encoded, and how far the best search got.
+
+Turning the phone to landscape swaps the video's sides and squashed the tracker's
+picture; the screen now asks to turn it back and feeds nothing meanwhile.
+
+**Third time on the iPhone** (48 keyframes, 36 photographs): lost once, FOUND after
+5.6 s. Frames wait 0 / 1 ms on the way to the worker and 1 / 1 back, and only 15 of
+60 skipped in the map fell in the 4 s of JPEG encoding: photographs are not what
+makes the phone skip. Search 2 / 419 ms.
+
+- Skips: the camera's frames come 17 to 50 ms apart (5th and 95th percentile of the
+  first recording) and one takes about 21 ms, so those that came early were dropped: 13 %
+  when those times are replayed. One frame now waits for the last to be done: 0 % in
+  that replay; in Chrome with replies delayed by 10 to 32 ms, 156 skipped before, 10 after.
+- Search: a keyframe's features at several sizes were made when first looked at, up
+  to 8 in one try. Now one per try and one on each frame between, the newest first,
+  so most are ready when the lens is uncovered. p95 71 to 29 ms in that Chrome run;
+  places found as before (18° and a quarter closer, 3 seeds: 11 of 12 against 10).
+
+**From the scan to the splat.** After Done the page puts its photographs into the
+app's "last capture" (IndexedDB, one slot, nothing uploaded) and "Make the splat"
+opens the app with `?capture=1`, which starts the run at once. The address forgets
+it, so a reload after a crash is the front page and not another run. The scan's
+focal length goes along as each photograph's EXIF value. The solver ignores a
+video's lens value because of the unknown crop, but this one was measured in the
+picture. 96 photographs of the recorded walk, solved alone with the phone's quick
+tier and 3 workers, one run each:
+
+| focal | placed | solve | focal found |
+|---|---|---|---|
+| searched | 96 of 96 | 98 s | 0.7408 |
+| from the scan (0.72) | 96 of 96 | 70 s | 0.7410 |
+
+The whole path in Chrome with the phone's settings (480 px, 8k iterations, quick
+solve) on the RTX 5080: 80 photographs taken, 80 placed, solve 52 s, splat finished
+59 s after the tap, 94,630 splats. Not measured on the phone. The scan page and this build of
+the app are one folder, nightly `/splatjs/rec/` and `…/rec/app/`; the nightly app
+itself is untouched (without the avatar models).
+
+With the place lost and found twice on the way (1 and 1.5 s of black, the walk going on
+behind it): 82 of 82 placed. A clip with a hand and then a stretch zoomed by 1.3 in ffmpeg
+got only 43 of 70; the zoom is another focal length, which no walk has, but that it
+is the cause was not checked.
+
+## 2026-12-22 (trainer: a fifth off the step, bit for bit, and a last learning-rate decay)
+
+**Speed.** Old and new trainer in one page on the same frozen 1.04 M model
+(every 8th frame, interleaved timings, RTX 5080), parameters and SH compared
+after 168 steps: 0 of them differ, on both scenes.
+
+| ms/step | truck before | truck | garden before | garden |
+|---|---|---|---|---|
+| render | 4.77 | 2.95 | 3.92 | 2.60 |
+| chain | 1.74 | 1.20 | 1.56 | 1.10 |
+| sort | 0.96 | 0.68 | 0.34 | 0.28 |
+| scatter | 0.54 | 0.85 | 0.56 | 0.70 |
+| **step** | **10.40** | **8.17** | **8.58** | **7.04** |
+
+A whole 30k truck run (1.05 M, alone on the GPU): 4.6 → 3.6 min.
+
+- **Block masks.** The scatter pass tests the eight 8x4-pixel blocks of a tile
+  against the splat's ellipse and packs the result into the entry word
+  (`id << 8 | blocks`); a render lane skips entries that cannot reach its
+  block. This is most of the gain. The test runs four blocks at a time: eight
+  separate ones cost the scatter more than half of what they saved.
+- **Tile test in project.** Boxes up to 23 tiles are tested per tile against
+  the conic there, once, and the mask is handed on.
+- **Sort.** Tiles over 2048 entries sort their short strides in workgroup
+  memory and only the long ones in storage.
+- **Chain.** The gradient buffers are no longer zeroed for splats the compact
+  Adam never reads.
+- A full 10k run (truck, 350 k, seed 1) gives the same refine log and the same
+  24.223 dB as before. The first version did not: a pixel-tight box from the
+  covariance disagreed with the drawn conic on long needles, one lost pair at
+  iteration 6,600 moved the result by 0.07 dB, and a 168-step compare had
+  passed. The old box is back; only the conic rejects tiles.
+- **Negative:** chain, Adam and SH-Adam fused into one kernel — exact, but
+  9.4 ms against 2.8 ms for the three passes.
+
+**Accuracy.** Only the position rate was ever annealed; all others ran at full
+rate to the last step. They now decay to a tenth over the last quarter
+(`lrFinal` 0.1 from `lrFinalFrom` 0.75, 0 = off; engine v2 keeps its own
+schedules). Paired runs, the same trajectory up to the decay, held-out eval8:
+
+| run | splats | before | with the decay | |
+|---|---|---|---|---|
+| truck 10k, seed 1 / 2 | 350 k | 24.223 / 24.238 | 24.306 / 24.298 | +0.08 / +0.06 |
+| garden 10k | 350 k | 25.268 | 25.363 | +0.10 |
+| truck 30k | 1.05 M | 25.841 | 26.067 | **+0.23** |
+| garden 30k | 1.05 M | 26.894 | 27.056 | **+0.16** |
+| truck 100k | 1.05 M | 26.444 | 26.721 | **+0.28** |
+
+Tried around it, 10k / 350 k (the first two rows on truck seed 1 before the
+box fix, base 24.155): decay to 0.03 / 0.01 gives 24.269 / 24.247 against
+24.294 at 0.1; starting at half the horizon loses (24.100). On top of the decay:
+stopping the opacity and scale regularisers with relocation adds nothing
+(24.307 against 24.306); SH weight decay loses on truck (1e-4: −0.10 / −0.03,
+1e-3: −0.38 / −0.30) and does nothing for garden (+0.01, 1e-3: −0.29); shuffled
+epochs instead of random cameras add nothing.
+
+**Found on the way: D-SSIM, supersampling and engine v2 had not trained since
+b99e9f4 (09-09).** The line that keeps the camera-gradient buffer referenced
+when those gradients are compiled out was in the two backward variants as well,
+which do not bind it: an invalid pipeline or bind group, no step, PSNR null. Any
+verdict on the three from after that date is void.
+
 ## 2026-10-21 (known cameras: a rendered logo, no solve)
 
 The codex.arrival.space hero logo is a splat trained here: the welcome-space

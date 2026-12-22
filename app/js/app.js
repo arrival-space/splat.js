@@ -642,6 +642,7 @@ function boot() {
 
   // a shared result: load it straight into the done-state viewer
   if (EMBED) startEmbed();
+  else if (mp.has('capture')) startCapture();
   else if (mp.get('space')) restoreShared(mp.get('space'));
   else if (mp.get('model')) restoreSession({ url: mp.get('model'), reconUrl: mp.get('recon') });
   else mountWall();
@@ -664,6 +665,15 @@ async function startEmbed() {
   document.documentElement.classList.add('embed');
   $('start').hidden = true;
   useOwnPhotos(given.files);
+}
+
+/** ?capture=1: a live scan (live.js) has just stored its photographs and wants the
+ *  splat. The address forgets it, so a reload is the front page, not a new run. */
+async function startCapture() {
+  history.replaceState(null, '', location.pathname);
+  const set = await openCaptureSet();
+  if (!set) { location.replace('index.html'); return; }
+  open(set, true);
 }
 
 // WebGPU probe: navigator.gpu can EXIST while the adapter is unavailable
@@ -744,6 +754,7 @@ async function openCaptureSet(rec = null) {
   const files = rec.files.map((e) => {
     const f = new File([e.blob], e.name, { type: e.blob.type || 'image/jpeg' });
     if (e.mask) f.mask = e.mask;   // avatar mode: the person's matte rides with the frame
+    if (e.exif) f.exif = e.exif;   // a live scan measured its focal length (live.js)
     return f;
   });
   // an avatar capture restores as an avatar run (the manifest names the stages done so far)

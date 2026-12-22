@@ -47,6 +47,7 @@ function cholSolve(L, g, n) {
 /**
  * problem: {
  *   cams:   [{R: 9-array, t: 3-array}],   // modified in place; cams[0] fixed
+ *   fixedCams: number,                    // optional: hold the first N cameras (default 1)
  *   points: [[x,y,z], ...],               // modified in place
  *   obs:    [{ci, pi, u, v}],             // pixel measurements
  *   f, cx, cy                             // shared intrinsics; f refined
@@ -92,11 +93,15 @@ export async function bundleAdjust(problem, opts = {}) {
         blockOfCam[ci] = rigBlock.get(rg.id);
       } else blockOfCam[ci] = nb++;
     }
-    const anchorBlock = blockOfCam[0];
+    // problem.fixedCams: the first N cameras are held (default 1, the gauge
+    // anchor). A local adjustment over a window of keyframes holds its oldest
+    // ones so the window cannot drift or rescale against the rest of the map.
+    const fixedBlocks = new Set();
+    for (let ci = 0; ci < Math.min(nc, Math.max(1, problem.fixedCams ?? 1)); ci++) fixedBlocks.add(blockOfCam[ci]);
     const baseOfBlock = new Int32Array(nb);
     for (let b = 0; b < nb; b++) {
-      baseOfBlock[b] = b === anchorBlock ? -1 : nCamParams;
-      if (b !== anchorBlock) nCamParams += 6;
+      baseOfBlock[b] = fixedBlocks.has(b) ? -1 : nCamParams;
+      if (!fixedBlocks.has(b)) nCamParams += 6;
     }
     for (let ci = 0; ci < nc; ci++) baseOfCam[ci] = baseOfBlock[blockOfCam[ci]];
     if (camRig) {

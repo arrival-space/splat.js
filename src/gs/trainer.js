@@ -2,7 +2,7 @@
 
 import {
   STRIDE, TILE, ENTRIES_CAP, makeProjectSrc, makeRenderSrc, makeChainSrc,
-  SCAN_SRC, SCATTER_SRC, SORT_SRC, ADAM_SRC, SH_ADAM_SRC, BLIT_SRC, shRestCoefs,
+  SCAN_SRC, makeScatterSrc, SORT_SRC, ADAM_SRC, SH_ADAM_SRC, BLIT_SRC, shRestCoefs,
   VIS_COUNT_SRC, VIS_SCAN_SRC, VIS_SCATTER_SRC, makeAdamSrc, makeSHAdamSrc, makeShapeClampSrc,
   GATHER_SRC, REFINE_APPLY_SRC, REFINE_PATCH_SRC, SSIM_SRC, makeSsaaLossSrc,
 } from './shaders.js';
@@ -100,7 +100,7 @@ export class GSTrainer {
     });
     this.pipeScatter = d.createComputePipeline({
       label: 'tile-scatter', layout: 'auto',
-      compute: { module: mk(SCATTER_SRC, 'tile-scatter'), entryPoint: 'main' },
+      compute: { module: mk(makeScatterSrc(this.opts.eCut, this.opts.aMin), 'tile-scatter'), entryPoint: 'main' },
     });
     this.pipeSort = d.createComputePipeline({
       label: 'tile-sort', layout: 'auto',
@@ -713,6 +713,7 @@ export class GSTrainer {
     lrs[6] = lrs[7] = lrs[8] = lrs[9] = 1e-3;       // quaternion
     lrs[10] = lrs[11] = lrs[12] = this.v2 ? 2e-3 : 1.5e-2; // DC color
     lrs[13] = this.v2 ? 1e-2 : 2.5e-2;              // opacity logit
+    this.baseLrs = lrs;
     this.adamData.set(lrs, 0);
     this.adamData.set([
       0.9, 0.999, 1e-15, 1,                          // beta1, beta2, eps, t
@@ -1086,6 +1087,17 @@ export class GSTrainer {
         // schedules are unchanged, the hour schedule anneals over 80k.
         : this.basePosLr * Math.pow(0.01, Math.min(1, this.iter / Math.min((this.opts.lrDecayFrac ?? 0.75) * this.horizon, this.opts.lrDecayMax === 0 ? Infinity : (this.opts.lrDecayMax ?? 80000))));
     this.adamData[0] = this.adamData[1] = this.adamData[2] = posLr;
+    // Every other learning rate decays to opts.lrFinal over the last quarter of
+    // the horizon (from lrFinalFrom), once growth and relocation have ended:
+    // the steps left are averaging, and at a full rate they keep jittering.
+    // Paired runs 2026-12-22: truck +0.23, garden +0.16 dB at 30k / 1.05 M; at
+    // 10k 0.03 and 0.01 gain less, starting at half the horizon loses. The v2
+    // engine has its own schedules. 0 = off.
+    const from = (this.opts.lrFinalFrom ?? 0.75) * this.horizon;
+    const last = this.opts.lrFinal ?? (this.v2 ? 0 : 0.1);
+    const fin = last > 0 ? Math.pow(last, Math.min(1, Math.max(0, (this.iter - from) / (this.horizon - from)))) : 1;
+    for (let k = 3; k < 14; k++) this.adamData[k] = this.baseLrs[k] * fin;
+    if (this.shK) this.shAdamData[4] = (this.opts.shLr ?? 1.25e-4) * fin;
     if (this.opts.opaDecay > 0) {
       // opts.opaDecay in Brush units (opacity per 200 iterations at t=0),
       // applied per step with their linear (1-t) ramp — flg.z in the kernel
