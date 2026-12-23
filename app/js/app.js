@@ -14,6 +14,7 @@ import { recordCaptureVideo, cameraSupported } from './camera.js';
 import { saveLastCapture, loadLastCapture } from './store.js';
 import { zipStore } from './zip.js';
 import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, API_BASE } from './arrival.js';
+import { scanFromPhone } from './relay.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
 import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
@@ -356,21 +357,11 @@ function boot() {
     const rb = $('btn-record');
     rb.hidden = false;
     rb.addEventListener('click', async () => {
-      // a phone is walked with: the scan that shows what it has seen (live.html). Not in the
-      // app's own run (?embed=1), which a page change would end
-      if (!EMBED && matchMedia('(pointer: coarse)').matches && 'requestVideoFrameCallback' in HTMLVideoElement.prototype) {
-        location.href = 'live.html';
-        return;
-      }
-      try {
-        const got = await recordCaptureVideo();
-        if (!got) return;
-        if (got.kind === 'video') useOwnVideo(got.file);
-        else useOwnPhotos(got.files);   // stills: straight in, no extraction
-      } catch (e) {
-        console.error(e);
-        flash(`Camera unavailable: ${e.message}`, 6000);
-      }
+      // a phone is walked with: the scan that shows what it has seen (live.html)
+      if (matchMedia('(pointer: coarse)').matches && 'requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+        location.href = S.embed ? 'live.html?embed=1' : 'live.html';
+      } else if (S.embed) recordHere();   // the splat is for the Space this computer came from
+      else phoneOrHere();
     });
   }
 
@@ -664,8 +655,59 @@ function boot() {
   }
 }
 
+/** Capture on a computer: a phone walks better, and its scan is one QR code away. The code
+ *  is made here (qr.js); nobody else is told the address. The phone can send its photographs
+ *  back here (relay.js), for the solve on this computer. */
+async function phoneOrHere() {
+  const c = document.createElement('div'), closed = new AbortController();
+  c.className = 'upcard capcard';
+  c.id = 'capcard';
+  c.innerHTML = `
+    <button class="card-x" aria-label="Close">&times;</button>
+    <b id="cap-title">Capture with your phone</b>
+    <div id="cap-code"></div>
+    <p class="fine" id="cap-say"></p>
+    <button class="btn btn-outline" id="cap-here">Use this computer's camera</button>`;
+  document.body.appendChild(c);
+  const close = () => { closed.abort(); c.remove(); };
+  c.querySelector('.card-x').addEventListener('click', close);
+  c.querySelector('#cap-here').addEventListener('click', () => { close(); recordHere(); });
+
+  const files = await scanFromPhone({
+    page: new URL('live.html', location.href), signal: closed.signal,
+    onCode(svg, there) {
+      $('cap-code').innerHTML = svg;
+      $('cap-say').textContent = 'Point the phone\'s camera at the code. The place builds up as points while you walk, and the phone takes the photos by itself. The splat is made on the phone'
+        + (there ? ', or here: then the photos come over encrypted, through our server, which cannot read them and keeps nothing.' : '.');
+    },
+    onPhone() {
+      $('cap-title').textContent = 'Your phone is connected';
+      $('cap-code').hidden = $('cap-here').hidden = true;
+      $('cap-say').textContent = 'Scan the place with it. After Done, press Solve on the computer there. Keep this page open.';
+    },
+    onPhoto(have, of) { $('cap-say').textContent = `Receiving the photos: ${have} of ${of}`; },
+  });
+  if (!files) return;
+  c.remove();
+  openScan({ kind: 'video', created: Date.now(), files });
+}
+
+async function recordHere() {
+  try {
+    const got = await recordCaptureVideo();
+    if (!got) return;
+    if (got.kind === 'video') useOwnVideo(got.file);
+    else useOwnPhotos(got.files);   // stills: straight in, no extraction
+  } catch (e) {
+    console.error(e);
+    flash(`Camera unavailable: ${e.message}`, 6000);
+  }
+}
+
 /** ?embed=1: the app's files go in as if dropped here — a video to its
- *  frame picking, photos to Start training. Without them (opened by hand,
+ *  frame picking, photos to Start training. With &capture=1 a live scan took the
+ *  pictures for it (live.html?embed=1); given.scan is what a scan knows of each of the
+ *  files, when a phone sent them to the app. Without a run (opened by hand,
  *  or the run already handed back) this is the plain front page. */
 async function startEmbed() {
   const given = EMBED === 'page' ? await askPage() : await readHandoff().catch(() => null);
@@ -673,14 +715,23 @@ async function startEmbed() {
   S.embed = given;
   document.documentElement.classList.add('embed');
   $('start').hidden = true;
-  useOwnPhotos(given.files);
+  const { files, scan } = given;
+  if (new URLSearchParams(location.search).has('capture')) openScan();
+  else if (scan) openScan({ kind: 'video', created: Date.now(), files: files.map((f, i) => ({ name: f.name, blob: f, ...scan[i] })) });
+  else useOwnPhotos(files);
 }
 
 /** ?capture=1: a live scan (live.js) has just stored its photographs and wants the
  *  splat. The address forgets it, so a reload is the front page, not a new run. */
-async function startCapture() {
+function startCapture() {
   history.replaceState(null, '', location.pathname);
-  const set = await openCaptureSet();
+  openScan();
+}
+
+/** a live scan's photographs into the solve: rec, or the ones this device stored last */
+async function openScan(rec) {
+  if (rec) persistCapture(rec);
+  const set = await openCaptureSet(rec);
   if (!set) { location.replace('index.html'); return; }
   open(set, true);
 }
@@ -3290,8 +3341,9 @@ function renderControls() {
       try {
         const blob = await getSogBlob();
         // named for what was filmed: the app's file, not this set's generic "Your video"
-        const name = `${S.embed.files[0].name.replace(/\.[^.]*$/, '')}.sog`;
-        await returnSplat(S.embed, new File([blob], name));
+        const { files: [filmed], scan } = S.embed;
+        const name = filmed && !scan ? filmed.name.replace(/\.[^.]*$/, '') : 'Scan';
+        await returnSplat(S.embed, new File([blob], `${name}.sog`));
       } catch (e) {
         console.error(e);
         put.disabled = false;

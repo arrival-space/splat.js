@@ -10,9 +10,13 @@ import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
 import { saveLastCapture } from './store.js';
 import { startPreview } from './preview.js';
+import { readHandoff, leaveHandoff } from './handoff.js';
+import { phoneSide } from './relay.js';
 
 const EDGE = 480;                 // the tracker's frame, long edge
 const ENOUGH = 12;                // photographs for a splat, at least (as for a video in app.js)
+const EMBED = new URLSearchParams(location.search).has('embed');   // the scan is for a Space of the app's (handoff.js)
+const APP = new URLSearchParams(location.search).has('app');       // the QR code was the app's: the photographs go into it
 const $ = (id) => document.getElementById(id);
 const view = $('view');
 
@@ -36,6 +40,7 @@ const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, done = false;
 let review = null;                // after Done: { R, pivot, up, yaw, pitch, dist }
 let preview = null, sharpening = false;   // the first splat (preview.js), while it is up · it is still being trained
+let computer = null, kept = null;  // sends to the computer whose QR code was read (relay.js) · the photographs as stored
 let settled = null;               // resolves the wait in finish()
 
 const SAY = {
@@ -247,6 +252,7 @@ async function finish() {
   stream.getTracks().forEach((t) => t.stop());
   drawCorners(null);
   $('camera').hidden = $('stop').hidden = true;
+  $('leave').hidden = false;
   $('copy').hidden = !NUMBERS;
   look();
   if (!cloud.count) return;
@@ -315,8 +321,10 @@ async function keepPhotos() {
   const files = photos.filter((p) => p.blob).map((p, i) => ({ name: `scan_${String(i + 1).padStart(4, '0')}.jpg`, blob: p.blob, exif, pose: p.pose }));
   try {
     await saveLastCapture({ kind: 'video', created: Date.now(), files });
+    kept = files;
     go.textContent = 'Make the splat';
     go.disabled = false;
+    if (computer) offerComputer();
     return true;
   } catch (e) {
     console.error('save', e);
@@ -324,6 +332,49 @@ async function keepPhotos() {
     $('err2').textContent = `This browser does not keep the photos: ${e && e.message}`;
     return false;
   }
+}
+
+// ---- the computer whose QR code brought the phone here ----
+
+const TO_COMPUTER = APP ? 'Send to the computer' : 'Solve on the computer';
+
+async function connect(secret) {
+  try {
+    const send = await phoneSide(secret);
+    await send({ hello: true });
+    computer = send;
+    $('where').textContent = APP ? 'Then send the photos to your computer, which is connected and makes the real splat. They go encrypted.'
+      : 'The real splat is then made from the photos right here on the phone, and nothing is uploaded. Or on your computer, which is connected: then they go there encrypted, through our server, which cannot read them and keeps nothing.';
+    if (kept) offerComputer();
+  } catch (e) {
+    $('where').textContent = `The real splat is then made from the photos right here on the phone, and nothing is uploaded. Your computer is not connected (${e.message}): to solve there, scan a new code on it.`;
+  }
+}
+
+function offerComputer() {
+  $('splat').textContent = 'Solve here';
+  $('splat').classList.remove('btn-accent');
+  $('splat').hidden = APP;
+  $('topc').textContent = TO_COMPUTER;
+  $('topc').hidden = false;
+}
+
+async function toComputer() {
+  const go = $('topc'), scan = Date.now();
+  go.disabled = $('splat').disabled = true;
+  $('err2').textContent = '';
+  try {
+    for (const [i, { blob, ...about }] of kept.entries()) {
+      go.textContent = `Sending ${i + 1} of ${kept.length}`;
+      await computer({ scan, i, of: kept.length, ...about }, blob);
+    }
+    go.textContent = 'The computer has it';
+  } catch (e) {
+    $('err2').textContent = `Not sent: ${e.message}. The photos are kept here.`;
+    go.textContent = TO_COMPUTER;
+    go.disabled = $('splat').hidden = false;
+  }
+  $('splat').disabled = false;
 }
 
 function dragging() {
@@ -384,11 +435,17 @@ $('go').addEventListener('click', async () => {
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('again').addEventListener('click', () => workers.track.postMessage({ type: 'restart' }));
 $('stop').addEventListener('click', finish);
-$('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = 'index.html?capture=1'; });   // the app needs the GPU to itself
+$('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
 $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
   try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }
 });
+if (EMBED) for (const back of document.querySelectorAll('.back')) back.addEventListener('click', async (e) => {
+  e.preventDefault();
+  leaveHandoff(await readHandoff());
+});
+$('topc').addEventListener('click', toComputer);
+if (location.hash.length > 1) connect(location.hash.slice(1));
 addEventListener('resize', resize);
 resize();
 dragging();
