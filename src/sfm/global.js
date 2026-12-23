@@ -14,6 +14,7 @@
 // so globally Rij = Rj Ri^T and tij = Rj (Ci - Cj).
 
 import { m3mul, m3t, m3mulv, so3Log, rodrigues, jacobiEigen } from './geometry.js';
+import { SparseChol } from './sparse.js';
 
 /** Dense Cholesky factorization in place; returns false on failure. */
 function cholFactor(A, dim) {
@@ -139,37 +140,29 @@ export function rotationAveraging(n, edges, log = () => {}) {
       const nodeIdx = new Int32Array(n).fill(-1);
       const nodes = [];
       for (let i = 0; i < n; i++) if (R[i]) { nodeIdx[i] = nodes.length; nodes.push(i); }
-      const dim = 3 * nodes.length;
+      // every edge weighs its three axes alike: one n x n system, solved for each axis
+      const m = nodes.length, S = new SparseChol(m, 1, active.flatMap((e) => (R[e.i] && R[e.j] ? [nodeIdx[e.i], nodeIdx[e.j]] : [])));
       for (let iter = 0; iter < 15; iter++) {
-        const H = new Float64Array(dim * dim);
-        const g = new Float64Array(dim);
-        let maxR = 0;
+        S.A.fill(0);
+        const g = [0, 1, 2].map(() => new Float64Array(m)), diag = new Float64Array(m).fill(1e-9);
         for (const e of active) {
           if (!R[e.i] || !R[e.j]) continue;
           const r = so3Log(m3mul(m3t(R[e.j]), m3mul(e.R, R[e.i])));
-          const rn = Math.hypot(...r);
-          maxR = Math.max(maxR, rn);
           // L2 first iteration, then L1-style reweighting
-          const w = (e.w ?? 1) * (iter === 0 ? 1 : 1 / Math.max(0.02, rn));
-          const bi = 3 * nodeIdx[e.i], bj = 3 * nodeIdx[e.j];
-          for (let k = 0; k < 3; k++) {
-            H[(bi + k) * dim + bi + k] += w;
-            H[(bj + k) * dim + bj + k] += w;
-            H[(bi + k) * dim + bj + k] -= w;
-            H[(bj + k) * dim + bi + k] -= w;
-            g[bi + k] -= w * r[k];
-            g[bj + k] += w * r[k];
-          }
+          const w = (e.w ?? 1) * (iter === 0 ? 1 : 1 / Math.max(0.02, Math.hypot(...r)));
+          const a = nodeIdx[e.i], b = nodeIdx[e.j];
+          diag[a] += w; diag[b] += w;
+          S.A[Math.max(S.at(a, b), S.at(b, a))] -= w;
+          for (let k = 0; k < 3; k++) { g[k][a] -= w * r[k]; g[k][b] += w * r[k]; }
         }
-        const ba = 3 * nodeIdx[anchor];
-        for (let k = 0; k < 3; k++) H[(ba + k) * dim + ba + k] += 1e6;
-        for (let k = 0; k < dim; k++) H[k * dim + k] += 1e-9;
-        const delta = cholSolveDense(H, g, dim);
-        if (!delta) break;
+        diag[nodeIdx[anchor]] += 1e6;
+        for (let k = 0; k < m; k++) S.A[S.at(k, k)] = diag[k];
+        if (!S.factor()) break;
+        const delta = g.map((v) => S.solve(v));
         let moved = 0;
         for (let kk = 0; kk < nodes.length; kk++) {
           const i = nodes[kk];
-          const d = [delta[3 * kk], delta[3 * kk + 1], delta[3 * kk + 2]];
+          const d = [delta[0][kk], delta[1][kk], delta[2][kk]];
           moved = Math.max(moved, Math.hypot(...d));
           R[i] = m3mul(R[i], rodrigues(d));
         }
@@ -301,16 +294,22 @@ export function globalPositionsJoint(n, camEdges, obs, nPts, anchorIdx, log = ()
   let wObs = obs.map((o) => o.w ?? 1);
   const SMIN_OBS = 0.3;
 
+  const pairs = camEdges.flatMap((e) => [camIdx[e.i], camIdx[e.j]]), sees = new Uint8Array(m * m);
+  for (const list of ptObs) for (const p of list) for (const q of list) {
+    const a = camIdx[obs[p].i], b = camIdx[obs[q].i];
+    if (a > b && !sees[a * m + b]) { sees[a * m + b] = 1; pairs.push(a, b); }
+  }
+  const S = new SparseChol(m, 1, pairs), H = S.A, both = (a, b) => Math.max(S.at(a, b), S.at(b, a));
   let C = null;
   const P = new Float64Array(3 * nPts);
   const t0 = performance.now();
   for (let round = 0; round < 25; round++) {
-    const H = new Float64Array(m * m);
+    H.fill(0);
     const g0 = new Float64Array(m), g1 = new Float64Array(m), g2 = new Float64Array(m);
     for (let ei = 0; ei < camEdges.length; ei++) {
       const e = camEdges[ei], w = wEdge[ei];
       const a = camIdx[e.i], b = camIdx[e.j];
-      H[a * m + a] += w; H[b * m + b] += w; H[a * m + b] -= w; H[b * m + a] -= w;
+      H[S.at(a, a)] += w; H[S.at(b, b)] += w; H[both(a, b)] -= w;
       const s = sEdge[ei];
       g0[a] += w * s * e.d[0]; g1[a] += w * s * e.d[1]; g2[a] += w * s * e.d[2];
       g0[b] -= w * s * e.d[0]; g1[b] -= w * s * e.d[1]; g2[b] -= w * s * e.d[2];
@@ -321,7 +320,7 @@ export function globalPositionsJoint(n, camEdges, obs, nPts, anchorIdx, log = ()
     for (let oi = 0; oi < obs.length; oi++) {
       const o = obs[oi], w = wObs[oi];
       const a = camIdx[o.i];
-      H[a * m + a] += w;
+      H[S.at(a, a)] += w;
       lam[o.k] += w;
       const s = sObs[oi];
       // row: C_i - P_k = -s v   (b = -s v)
@@ -339,15 +338,15 @@ export function globalPositionsJoint(n, camEdges, obs, nPts, anchorIdx, log = ()
         g1[a] += wa * il * gP[3 * k + 1];
         g2[a] += wa * il * gP[3 * k + 2];
         for (const ob of list) {
-          const b = camIdx[obs[ob].i];
-          H[a * m + b] -= wa * wObs[ob] * il;
+          const at = S.at(a, camIdx[obs[ob].i]);
+          if (at >= 0) H[at] -= wa * wObs[ob] * il;
         }
       }
     }
-    H[anchor * m + anchor] += 1e6;
-    for (let r = 0; r < m; r++) H[r * m + r] += 1e-9;
-    if (!cholFactor(H, m)) return null;
-    const X = cholBack(H, g0, m), Y = cholBack(H, g1, m), Z = cholBack(H, g2, m);
+    H[S.at(anchor, anchor)] += 1e6;
+    for (let r = 0; r < m; r++) H[S.at(r, r)] += 1e-9;
+    if (!S.factor()) return null;
+    const X = S.solve(g0), Y = S.solve(g1), Z = S.solve(g2);
     C = { X, Y, Z };
     // back-substitute points: P_k = (gP_k + sum_a w_a C_a) / lam_k
     for (let k = 0; k < nPts; k++) {

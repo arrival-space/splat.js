@@ -12,6 +12,23 @@
 export function jacobiEigen(Ain, n) {
   const A = Float64Array.from(Ain);
   const V = new Float64Array(n * n);
+  jacobi(A, V, n);
+  const idx = Array.from({ length: n }, (_, i) => i)
+    .sort((a, b) => A[b * n + b] - A[a * n + a]);
+  const vals = new Float64Array(n), vecs = new Float64Array(n * n);
+  for (let j = 0; j < n; j++) {
+    vals[j] = A[idx[j] * n + idx[j]];
+    for (let i = 0; i < n; i++) vecs[i * n + j] = V[i * n + idx[j]];
+  }
+  return { vals, vecs };
+}
+
+/** The rotations of it, in place: A ends with the eigenvalues on its diagonal (unsorted), V with
+ *  their vectors as columns. The inner loops (the pair check, triangulation) call this with
+ *  arrays they keep: in Chrome sixteen workers that each make garbage hold each other up, and
+ *  together were slower than one (2026-12-23: 131 pairs a second against 283). */
+function jacobi(A, V, n) {
+  V.fill(0);
   for (let i = 0; i < n; i++) V[i * n + i] = 1;
   for (let sweep = 0; sweep < 80; sweep++) {
     let off = 0;
@@ -47,14 +64,6 @@ export function jacobiEigen(Ain, n) {
       }
     }
   }
-  const idx = Array.from({ length: n }, (_, i) => i)
-    .sort((a, b) => A[b * n + b] - A[a * n + a]);
-  const vals = new Float64Array(n), vecs = new Float64Array(n * n);
-  for (let j = 0; j < n; j++) {
-    vals[j] = A[idx[j] * n + idx[j]];
-    for (let i = 0; i < n; i++) vecs[i * n + j] = V[i * n + idx[j]];
-  }
-  return { vals, vecs };
 }
 
 /** Column j of an n*n matrix (row-major) as an array. */
@@ -194,40 +203,37 @@ export function projectPoint(R, t, X) {
 
 /** Triangulate one point from N observations.
  *  cams: [{R, t}], obs: [[xn, yn]]. Returns [x, y, z] or null. */
+const TA = new Float64Array(16), TV = new Float64Array(16);
 export function triangulateN(cams, obs) {
-  const AtA = new Float64Array(16);
-  const row = new Float64Array(4);
-  const addRow = () => {
-    for (let i = 0; i < 4; i++)
-      for (let j = i; j < 4; j++) AtA[i * 4 + j] += row[i] * row[j];
-  };
+  TA.fill(0);
   for (let k = 0; k < cams.length; k++) {
-    const { R, t } = cams[k];
-    const [u, v] = obs[k];
-    // u * P3 - P1
-    row[0] = u * R[6] - R[0]; row[1] = u * R[7] - R[1];
-    row[2] = u * R[8] - R[2]; row[3] = u * t[2] - t[0];
-    addRow();
-    // v * P3 - P2
-    row[0] = v * R[6] - R[3]; row[1] = v * R[7] - R[4];
-    row[2] = v * R[8] - R[5]; row[3] = v * t[2] - t[1];
-    addRow();
+    const { R, t } = cams[k], xy = obs[k];
+    // u * P3 - P1, then v * P3 - P2
+    for (let q = 0, m = 0; q < 2; q++, m += 3) {
+      const w = xy[q], a = w * R[6] - R[m], b = w * R[7] - R[m + 1], c = w * R[8] - R[m + 2], d = w * t[2] - t[q];
+      TA[0] += a * a; TA[1] += a * b; TA[2] += a * c; TA[3] += a * d;
+      TA[5] += b * b; TA[6] += b * c; TA[7] += b * d;
+      TA[10] += c * c; TA[11] += c * d; TA[15] += d * d;
+    }
   }
   for (let i = 0; i < 4; i++)
-    for (let j = 0; j < i; j++) AtA[i * 4 + j] = AtA[j * 4 + i];
-  const { vecs } = jacobiEigen(AtA, 4);
-  const h = matCol(vecs, 4, 3); // smallest eigenvalue -> last column
-  if (Math.abs(h[3]) < 1e-12) return null;
-  return [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+    for (let j = 0; j < i; j++) TA[i * 4 + j] = TA[j * 4 + i];
+  jacobi(TA, TV, 4);
+  let j = 0;   // the smallest eigenvalue's
+  for (let i = 1; i < 4; i++) if (TA[i * 5] < TA[j * 5]) j = i;
+  const w = TV[12 + j];
+  if (Math.abs(w) < 1e-12) return null;
+  return [TV[j] / w, TV[4 + j] / w, TV[8 + j] / w];
 }
 
 /** Triangulation ray angle (radians) between two camera centers and X. */
 export function parallaxAngle(cam1, cam2, X) {
-  const c1 = vscale(m3mulv(m3t(cam1.R), cam1.t), -1);
-  const c2 = vscale(m3mulv(m3t(cam2.R), cam2.t), -1);
-  const r1 = vnormalize(vsub(X, c1));
-  const r2 = vnormalize(vsub(X, c2));
-  return Math.acos(Math.min(1, Math.max(-1, vdot(r1, r2))));
+  // from X to a camera's centre: X + R^T t
+  const { R: P, t: p } = cam1, { R: Q, t: q } = cam2;
+  const ax = X[0] + P[0] * p[0] + P[3] * p[1] + P[6] * p[2], ay = X[1] + P[1] * p[0] + P[4] * p[1] + P[7] * p[2], az = X[2] + P[2] * p[0] + P[5] * p[1] + P[8] * p[2];
+  const bx = X[0] + Q[0] * q[0] + Q[3] * q[1] + Q[6] * q[2], by = X[1] + Q[1] * q[0] + Q[4] * q[1] + Q[7] * q[2], bz = X[2] + Q[2] * q[0] + Q[5] * q[1] + Q[8] * q[2];
+  const len = Math.sqrt((ax * ax + ay * ay + az * az) * (bx * bx + by * by + bz * bz));
+  return len > 0 ? Math.acos(Math.min(1, Math.max(-1, (ax * bx + ay * by + az * bz) / len))) : Math.PI / 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -253,6 +259,68 @@ export function estimateE(x1s, x2s, indices) {
   const { vecs } = jacobiEigen(AtA, 9);
   const e = matCol(vecs, 9, 8);
   return enforceEssential(Float64Array.from(e));
+}
+
+/** estimateE for exactly eight matches out of p (flat x1, y1, x2, y2): the one vector the eight
+ *  equations leave free, by elimination instead of the 9x9 eigenvectors - the same E, a
+ *  fortieth of the time. Into E8 as the essential matrix, E8RAW as solved; false when there is none. */
+const EQ = new Float64Array(72), COL = new Int32Array(9), Z8 = new Float64Array(9), E8 = new Float64Array(9), E8RAW = new Float64Array(9);
+const EA = new Float64Array(9), EV = new Float64Array(9);
+function eightE(p, sample) {
+  for (let r = 0; r < 8; r++) {
+    const o = sample[r] * 4, x1 = p[o], y1 = p[o + 1], x2 = p[o + 2], y2 = p[o + 3], q = r * 9;
+    EQ[q] = x2 * x1; EQ[q + 1] = x2 * y1; EQ[q + 2] = x2; EQ[q + 3] = y2 * x1; EQ[q + 4] = y2 * y1; EQ[q + 5] = y2; EQ[q + 6] = x1; EQ[q + 7] = y1; EQ[q + 8] = 1;
+  }
+  for (let c = 0; c < 9; c++) COL[c] = c;
+  for (let k = 0; k < 8; k++) {
+    let pr = k, pc = k, top = 0;
+    for (let r = k; r < 8; r++) for (let c = k; c < 9; c++) { const v = Math.abs(EQ[r * 9 + c]); if (v > top) { top = v; pr = r; pc = c; } }
+    if (top < 1e-12) return false;
+    if (pr !== k) for (let c = 0; c < 9; c++) { const v = EQ[k * 9 + c]; EQ[k * 9 + c] = EQ[pr * 9 + c]; EQ[pr * 9 + c] = v; }
+    if (pc !== k) { for (let r = 0; r < 8; r++) { const v = EQ[r * 9 + k]; EQ[r * 9 + k] = EQ[r * 9 + pc]; EQ[r * 9 + pc] = v; } const v = COL[k]; COL[k] = COL[pc]; COL[pc] = v; }
+    for (let r = k + 1; r < 8; r++) {
+      const m = EQ[r * 9 + k] / EQ[k * 9 + k];
+      for (let c = k; c < 9; c++) EQ[r * 9 + c] -= m * EQ[k * 9 + c];
+    }
+  }
+  let len = 1;
+  Z8[8] = 1;
+  for (let k = 7; k >= 0; k--) { let v = 0; for (let c = k + 1; c < 9; c++) v -= EQ[k * 9 + c] * Z8[c]; v /= EQ[k * 9 + k]; Z8[k] = v; len += v * v; }
+  len = Math.sqrt(len);
+  for (let c = 0; c < 9; c++) E8RAW[COL[c]] = Z8[c] / len;
+  // enforceEssential without its garbage: u1 v1^T + u2 v2^T of the two large singular values
+  const e = E8RAW;
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) EA[i * 3 + j] = e[i] * e[j] + e[3 + i] * e[3 + j] + e[6 + i] * e[6 + j];
+  jacobi(EA, EV, 3);
+  const low = EA[0] <= EA[4] && EA[0] <= EA[8] ? 0 : EA[4] <= EA[8] ? 1 : 2, i1 = (low + 1) % 3, i2 = (low + 2) % 3;
+  const a = EA[i1 * 4] >= EA[i2 * 4] ? i1 : i2, b = a === i1 ? i2 : i1;
+  if (EA[b * 4] <= 1e-18) return false;
+  const v0 = EV[a], v1 = EV[3 + a], v2 = EV[6 + a], w0 = EV[b], w1 = EV[3 + b], w2 = EV[6 + b];
+  let x = e[0] * v0 + e[1] * v1 + e[2] * v2, y = e[3] * v0 + e[4] * v1 + e[5] * v2, z = e[6] * v0 + e[7] * v1 + e[8] * v2, d = Math.sqrt(x * x + y * y + z * z);
+  if (!(d > 0)) return false;
+  x /= d; y /= d; z /= d;
+  let r = e[0] * w0 + e[1] * w1 + e[2] * w2, s = e[3] * w0 + e[4] * w1 + e[5] * w2, t = e[6] * w0 + e[7] * w1 + e[8] * w2;
+  const along = r * x + s * y + t * z;
+  r -= along * x; s -= along * y; t -= along * z; d = Math.sqrt(r * r + s * s + t * t);
+  if (!(d > 0)) return false;
+  r /= d; s /= d; t /= d;
+  E8[0] = x * v0 + r * w0; E8[1] = x * v1 + r * w1; E8[2] = x * v2 + r * w2;
+  E8[3] = y * v0 + s * w0; E8[4] = y * v1 + s * w1; E8[5] = y * v2 + s * w2;
+  E8[6] = z * v0 + t * w0; E8[7] = z * v1 + t * w1; E8[8] = z * v2 + t * w2;
+  return true;
+}
+
+/** how many of the n matches in p fit E within th2; stops when more than "least" is out of reach */
+function countFits(E, p, n, th2, least) {
+  const a = E[0], b = E[1], c = E[2], d = E[3], e = E[4], f = E[5], g = E[6], h = E[7], k = E[8];
+  let out = 0;
+  for (let i = 0, o = 0; i < n; i++, o += 4) {
+    const x1 = p[o], y1 = p[o + 1], x2 = p[o + 2], y2 = p[o + 3];
+    const lx = a * x1 + b * y1 + c, ly = d * x1 + e * y1 + f, mx = a * x2 + d * y2 + g, my = b * x2 + e * y2 + h;
+    const err = x2 * lx + y2 * ly + g * x1 + h * y1 + k, den = lx * lx + ly * ly + mx * mx + my * my;
+    if (!(den > 1e-20 && err * err < th2 * den) && n - ++out <= least) return 0;
+  }
+  return n - out;
 }
 
 /** Project a 3x3 matrix onto the essential manifold (singular values 1,1,0).
@@ -300,7 +368,8 @@ export function ransacE(x1s, x2s, thresh, rng, maxIters = 1200, stats = null) {
   const th2 = thresh * thresh;
   let best = null, bestCount = 0;
   let iters = maxIters;
-  const sample = new Array(8);
+  const sample = new Array(8), flat = new Float64Array(n * 4);
+  for (let i = 0; i < n; i++) { flat[i * 4] = x1s[i][0]; flat[i * 4 + 1] = x1s[i][1]; flat[i * 4 + 2] = x2s[i][0]; flat[i * 4 + 3] = x2s[i][1]; }
   for (let it = 0; it < iters; it++) {
     // 8 distinct random indices
     for (let k = 0; k < 8; k++) {
@@ -310,14 +379,11 @@ export function ransacE(x1s, x2s, thresh, rng, maxIters = 1200, stats = null) {
       } while (sample.indexOf(cand) >= 0 && sample.indexOf(cand) < k);
       sample[k] = cand;
     }
-    const est = estimateE(x1s, x2s, sample);
-    if (!est) { estFails++; continue; }
-    let count = 0;
-    for (let i = 0; i < n; i++)
-      if (sampsonError2(est.E, x1s[i], x2s[i]) < th2) count++;
+    if (!eightE(flat, sample)) { estFails++; continue; }
+    const count = countFits(E8, flat, n, th2, bestCount);
     if (count > bestCount) {
       bestCount = count;
-      best = est;
+      best = enforceEssential(E8RAW);
       // Adaptive termination — with the underflow guard. For a big pair (n > ~800)
       // whose FIRST sample is contaminated (most are: eight random points from a
       // 50 %-inlier set are all inliers 0.4 % of the time), count/n is under 1 %,

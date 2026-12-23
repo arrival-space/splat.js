@@ -152,9 +152,11 @@ export function processSource(src, srcW, srcH, name, trainCap, opts = {}, preRes
   const fctx = drawScaledFast(src, fw, fh, preResized);
   const fdata = fctx.getImageData(0, 0, fw, fh).data;
   releaseCanvas(fctx.canvas);
-  const gray = new Float32Array(fw * fh);
+  // one byte a pixel, as COLMAP takes it (sfm.js reads it as 0..1): a thousand photographs as
+  // floats were half of what a page may hold
+  const gray = new Uint8Array(fw * fh);
   for (let i = 0; i < fw * fh; i++) {
-    gray[i] = (0.299 * fdata[i * 4] + 0.587 * fdata[i * 4 + 1] + 0.114 * fdata[i * 4 + 2]) / 255;
+    gray[i] = 0.299 * fdata[i * 4] + 0.587 * fdata[i * 4 + 1] + 0.114 * fdata[i * 4 + 2] + 0.5;
   }
 
   // sharpness = Laplacian variance (motion-blur indicator; used to exclude
@@ -169,15 +171,15 @@ export function processSource(src, srcW, srcH, name, trainCap, opts = {}, preRes
     }
   }
   const lapMean = lapSum / nl;
-  const sharpness = lapSq / nl - lapMean * lapMean;
+  const sharpness = (lapSq / nl - lapMean * lapMean) / (255 * 255);
 
   const tctx = drawScaled(src, srcW, srcH, tw, th);
-  const tdata = tctx.getImageData(0, 0, tw, th).data;
+  // the training picture as it was decoded, 8 bits a channel; the fourth is 0 where there is no
+  // picture to compare with (the guard ring below, the lens correction's border) and 255 elsewhere
+  const rgba = tctx.getImageData(0, 0, tw, th).data;
   releaseCanvas(tctx.canvas);
-  const rgb = new Float32Array(tw * th * 3);
   // Subject mask (opts.mask): a grayscale drawable, white = subject, at any
-  // resolution. Background pixels become the trainer's r < 0 invalid sentinel,
-  // so they contribute no loss and no gradient.
+  // resolution. Background pixels get no loss and no gradient.
   //
   // It is a SEPARATE image on purpose, and it is applied at training scale
   // ONLY. Two reasons, both learned the hard way (2026-09-11):
@@ -256,19 +258,14 @@ export function processSource(src, srcW, srcH, name, trainCap, opts = {}, preRes
       }
     }
   }
-  for (let i = 0; i < tw * th; i++) {
-    if (guard && guard[i]) { rgb[i * 3] = -1; continue; } // guard ring: no loss (invalid sentinel)
-    rgb[i * 3] = tdata[i * 4] / 255;
-    rgb[i * 3 + 1] = tdata[i * 4 + 1] / 255;
-    rgb[i * 3 + 2] = tdata[i * 4 + 2] / 255;
-  }
+  for (let i = 0; i < tw * th; i++) rgba[i * 4 + 3] = guard && guard[i] ? 0 : 255;   // guard ring: no loss
 
   // small thumbnail for UIs
   const [thw, thh] = fitDims(srcW, srcH, 96);
   const thumbCtx = drawScaled(src, srcW, srcH, thw, thh);
 
   return {
-    name, fw, fh, gray, tw, th, rgb, sharpness,
+    name, fw, fh, gray, tw, th, rgba, sharpness,
     alpha,                                 // Uint8 subject alpha per pixel, or null
     maskedFrac: masked / (tw * th),        // partial (between the cuts)
     emptyFrac: empty / (tw * th),          // at or below maskBgCut
@@ -278,8 +275,8 @@ export function processSource(src, srcW, srcH, name, trainCap, opts = {}, preRes
     sampleColor(x, y) {
       const sx = Math.min(tw - 1, Math.max(0, Math.round(x * tw / fw)));
       const sy = Math.min(th - 1, Math.max(0, Math.round(y * th / fh)));
-      const i = (sy * tw + sx) * 3;
-      return [rgb[i], rgb[i + 1], rgb[i + 2]];
+      const i = (sy * tw + sx) * 4;
+      return [rgba[i] / 255, rgba[i + 1] / 255, rgba[i + 2] / 255];
     },
   };
 }

@@ -15,8 +15,10 @@
 // 3D points, and globals [log f, k1, k2].
 
 import { rodrigues, m3mul } from './geometry.js';
+import { SparseChol } from './sparse.js';
 
-/** Dense Cholesky solve (SPD, factors in place); returns x or null. */
+/** Dense Cholesky solve (SPD, factors in place); returns x or null. For the few shared numbers
+ *  of the lens; the cameras' part is sparse.js. */
 function cholSolve(L, g, n) {
   for (let i = 0; i < n; i++) {
     for (let j = 0; j <= i; j++) {
@@ -157,36 +159,36 @@ export async function bundleAdjust(problem, opts = {}) {
   }
 
   const NG = 4;                     // logf, k1, k2, log-aspect
-  const N = nCamParams + NG;
   const camBase = (ci) => baseOfCam[ci];
 
   let f = problem.f;
   let k1 = 0, k2 = 0, aspect = problem.aspect ?? 1;
 
-  const ptObs = Array.from({ length: np }, () => []);
-  for (let o = 0; o < K; o++) ptObs[obs[o].pi].push(o);
-
-  const project = (R, t, p, fv, k1v, k2v, av) => {
-    const x = R[0] * p[0] + R[1] * p[1] + R[2] * p[2] + t[0];
-    const y = R[3] * p[0] + R[4] * p[1] + R[5] * p[2] + t[1];
-    const z = R[6] * p[0] + R[7] * p[1] + R[8] * p[2] + t[2];
-    if (z <= 1e-6) return null;
-    const xp = x / z, yp = y / z;
-    const r2 = xp * xp + yp * yp;
-    const D = 1 + k1v * r2 + k2v * r2 * r2;
-    return { x, y, z, xp, yp, r2, D, u: fv * xp * D + cx, v: fv * av * yp * D + cy };
-  };
+  // the observations point after point (from[j] to from[j + 1] are point j's), the cameras and
+  // points as plain numbers: these loops are most of a solve
+  const from = new Int32Array(np + 1), oc = new Int32Array(K), op = new Int32Array(K), ou = new Float64Array(K), ov = new Float64Array(K);
+  for (const ob of obs) from[ob.pi + 1]++;
+  for (let j = 0; j < np; j++) from[j + 1] += from[j];
+  {
+    const next = from.slice();
+    for (const ob of obs) { const o = next[ob.pi]++; oc[o] = ob.ci; op[o] = ob.pi; ou[o] = ob.u; ov[o] = ob.v; }
+  }
+  const P = new Float64Array(np * 3), C = new Float64Array(nc * 12);   // C: R, then t
+  points.forEach((p, j) => P.set(p, j * 3));
+  const readCams = () => cams.forEach((c, ci) => { C.set(c.R, ci * 12); C.set(c.t, ci * 12 + 9); });
+  readCams();
 
   const evalCostRms = (fv, k1v, k2v, av) => {
     let cost = 0, s = 0, c = 0;
     for (let o = 0; o < K; o++) {
-      const ob = obs[o];
-      const pr = project(cams[ob.ci].R, cams[ob.ci].t, points[ob.pi], fv, k1v, k2v, av);
-      if (!pr) { cost += huber * 10; continue; }
-      const ru = pr.u - ob.u, rv = pr.v - ob.v;
-      const e = Math.sqrt(ru * ru + rv * rv);
-      cost += e <= huber ? 0.5 * e * e : huber * (e - 0.5 * huber);
-      s += ru * ru + rv * rv; c++;
+      const q = oc[o] * 12, j = op[o] * 3, X0 = P[j], X1 = P[j + 1], X2 = P[j + 2];
+      const z = C[q + 6] * X0 + C[q + 7] * X1 + C[q + 8] * X2 + C[q + 11];
+      if (z <= 1e-6) { cost += huber * 10; continue; }
+      const xp = (C[q] * X0 + C[q + 1] * X1 + C[q + 2] * X2 + C[q + 9]) / z, yp = (C[q + 3] * X0 + C[q + 4] * X1 + C[q + 5] * X2 + C[q + 10]) / z;
+      const r2 = xp * xp + yp * yp, Df = fv * (1 + k1v * r2 + k2v * r2 * r2);
+      const ru = xp * Df + cx - ou[o], rv = av * yp * Df + cy - ov[o], ee = ru * ru + rv * rv;
+      if (ee <= huber * huber) cost += 0.5 * ee; else cost += huber * (Math.sqrt(ee) - 0.5 * huber);
+      s += ee; c++;
     }
     return { cost, rms: Math.sqrt(s / Math.max(1, c)) };
   };
@@ -203,46 +205,57 @@ export async function bundleAdjust(problem, opts = {}) {
   const Rres = new Float64Array(K * 2);
   const valid = new Uint8Array(K);
 
-  const H = new Float64Array(N * N);
-  const g = new Float64Array(N);
-  const Vinv = new Float64Array(np * 9);
+  // the normal equations: camera blocks (S), their coupling to the lens (B), the lens (D)
+  const nb = nCamParams / 6, sees = new Uint8Array(nb * nb), pairs = [];
+  let longest = 0;
+  for (let j = 0; j < np; j++) {
+    longest = Math.max(longest, from[j + 1] - from[j]);
+    for (let o = from[j]; o < from[j + 1]; o++) for (let q = from[j]; q < from[j + 1]; q++) {
+      const a = baseOfCam[oc[o]] / 6, b = baseOfCam[oc[q]] / 6;
+      if (a > b && b >= 0 && !sees[a * nb + b]) { sees[a * nb + b] = 1; pairs.push(a, b); }
+    }
+  }
+  const S = new SparseChol(nb, 6, pairs), B = new Float64Array(nCamParams * NG), D = new Float64Array(NG * NG);
+  const g = new Float64Array(nCamParams), gl = new Float64Array(NG);
+  const W = new Float64Array(longest * 18), X = new Float64Array(longest * 18), G = new Float64Array(NG * 3), block = new Int32Array(longest);
+  const Vinv = new Float64Array(np * 9), V = new Float64Array(9), Vi = new Float64Array(9), gp = new Float64Array(3);   // V: a point's own 3x3
   const gpAll = new Float64Array(np * 3);
 
   for (let iter = 0; iter < maxIters; iter++) {
     if (opts.yieldFn && iter > 0) await opts.yieldFn();
     iters = iter + 1;
-    H.fill(0); g.fill(0);
+    S.A.fill(0); B.fill(0); D.fill(0); g.fill(0); gl.fill(0);
 
     // ---- build per-obs jacobians ----
     for (let o = 0; o < K; o++) {
-      const ob = obs[o];
-      const cam = cams[ob.ci];
-      const pr = project(cam.R, cam.t, points[ob.pi], f, k1, k2, aspect);
-      if (!pr) { valid[o] = 0; continue; }
+      const c = oc[o], q = c * 12, j = op[o] * 3, X0 = P[j], X1 = P[j + 1], X2 = P[j + 2];
+      // turned into the camera, then moved: x = px + t
+      const px = C[q] * X0 + C[q + 1] * X1 + C[q + 2] * X2, py = C[q + 3] * X0 + C[q + 4] * X1 + C[q + 5] * X2, pz = C[q + 6] * X0 + C[q + 7] * X1 + C[q + 8] * X2;
+      const z = pz + C[q + 11];
+      if (z <= 1e-6) { valid[o] = 0; continue; }
       valid[o] = 1;
-      const ru = pr.u - ob.u, rv = pr.v - ob.v;
+      const xp = (px + C[q + 9]) / z, yp = (py + C[q + 10]) / z, r2 = xp * xp + yp * yp, dist = 1 + k1 * r2 + k2 * r2 * r2;
+      const ru = f * xp * dist + cx - ou[o], rv = f * aspect * yp * dist + cy - ov[o];
       const e = Math.sqrt(ru * ru + rv * rv);
       const sw = Math.sqrt(e <= huber ? 1 : huber / e);
 
-      const kp = k1 + 2 * k2 * pr.r2;
-      const d00 = pr.D + 2 * pr.xp * pr.xp * kp;
-      const d01 = 2 * pr.xp * pr.yp * kp;
-      const d11 = pr.D + 2 * pr.yp * pr.yp * kp;
-      const iz = 1 / pr.z;
+      const kp = k1 + 2 * k2 * r2;
+      const d00 = dist + 2 * xp * xp * kp;
+      const d01 = 2 * xp * yp * kp;
+      const d11 = dist + 2 * yp * yp * kp;
+      const iz = 1 / z;
       const fy = f * aspect;
       // Jproj = f * Ddist * d(x',y')/dp_c   (2x3); v-row uses fy
-      const a00 = f * d00 * iz, a01 = f * d01 * iz, a02 = -f * (d00 * pr.xp + d01 * pr.yp) * iz;
-      const a10 = fy * d01 * iz, a11 = fy * d11 * iz, a12 = -fy * (d01 * pr.xp + d11 * pr.yp) * iz;
+      const a00 = f * d00 * iz, a01 = f * d01 * iz, a02 = -f * (d00 * xp + d01 * yp) * iz;
+      const a10 = fy * d01 * iz, a11 = fy * d11 * iz, a12 = -fy * (d01 * xp + d11 * yp) * iz;
 
       // Jp = Jproj * R
-      const R = cam.R;
-      for (let c = 0; c < 3; c++) {
-        Jp[o * 6 + c] = sw * (a00 * R[c] + a01 * R[3 + c] + a02 * R[6 + c]);
-        Jp[o * 6 + 3 + c] = sw * (a10 * R[c] + a11 * R[3 + c] + a12 * R[6 + c]);
+      for (let k = 0; k < 3; k++) {
+        Jp[o * 6 + k] = sw * (a00 * C[q + k] + a01 * C[q + 3 + k] + a02 * C[q + 6 + k]);
+        Jp[o * 6 + 3 + k] = sw * (a10 * C[q + k] + a11 * C[q + 3 + k] + a12 * C[q + 6 + k]);
       }
       // Jc = [Jproj * (-[p_c - t]x) | Jproj]
-      if (baseOfCam[ob.ci] >= 0) {
-        const px = pr.x - cam.t[0], py = pr.y - cam.t[1], pz = pr.z - cam.t[2];
+      if (baseOfCam[c] >= 0) {
         // dp_c/dw = -[p]x with p = R*point = p_c - t:
         // (-skew(p)) columns: col0 = (0, -pz, py); col1 = (pz, 0, -px); col2 = (-py, px, 0)
         Jc[o * 12 + 0] = sw * (-a01 * pz + a02 * py);
@@ -260,8 +273,8 @@ export async function bundleAdjust(problem, opts = {}) {
         // rig member: the block's parameters live in the RIG frame — a rig
         // perturbation d enters this camera as Rf*d, so each jacobian row
         // (a 1x3 row vector per 3-col group) is right-multiplied by Rf
-        if (camRig && camRig[ob.ci]) {
-          const Rf = camRig[ob.ci].Rf;
+        if (camRig && camRig[c]) {
+          const Rf = camRig[c].Rf;
           for (const rb of [0, 3, 6, 9]) {
             const j0 = Jc[o * 12 + rb], j1 = Jc[o * 12 + rb + 1], j2 = Jc[o * 12 + rb + 2];
             Jc[o * 12 + rb] = j0 * Rf[0] + j1 * Rf[3] + j2 * Rf[6];
@@ -273,37 +286,36 @@ export async function bundleAdjust(problem, opts = {}) {
         for (let k = 0; k < 12; k++) Jc[o * 12 + k] = 0;
       }
       // globals: [logf, k1, k2, log-aspect]
-      const xd = pr.xp * pr.D, yd = pr.yp * pr.D;
+      const xd = xp * dist, yd = yp * dist;
       Jg[o * 8 + 0] = doF ? sw * f * xd : 0;
-      Jg[o * 8 + 1] = doK ? sw * f * pr.xp * pr.r2 : 0;
-      Jg[o * 8 + 2] = doK ? sw * f * pr.xp * pr.r2 * pr.r2 : 0;
+      Jg[o * 8 + 1] = doK ? sw * f * xp * r2 : 0;
+      Jg[o * 8 + 2] = doK ? sw * f * xp * r2 * r2 : 0;
       Jg[o * 8 + 3] = 0;                                     // du/dloga = 0
       Jg[o * 8 + 4] = doF ? sw * fy * yd : 0;
-      Jg[o * 8 + 5] = doK ? sw * fy * pr.yp * pr.r2 : 0;
-      Jg[o * 8 + 6] = doK ? sw * fy * pr.yp * pr.r2 * pr.r2 : 0;
+      Jg[o * 8 + 5] = doK ? sw * fy * yp * r2 : 0;
+      Jg[o * 8 + 6] = doK ? sw * fy * yp * r2 * r2 : 0;
       Jg[o * 8 + 7] = doA ? sw * fy * yd : 0;                // dv/dloga = v - cy
       Rres[o * 2] = sw * ru;
       Rres[o * 2 + 1] = sw * rv;
     }
 
-    // ---- per-point V, gp; H,g direct terms + Schur folds ----
+    // ---- per-point V, gp; direct terms + Schur folds ----
     for (let j = 0; j < np; j++) {
-      const list = ptObs[j];
-      if (!list.length) continue;
-      const V = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-      const gp = [0, 0, 0];
+      if (from[j] === from[j + 1]) continue;
+      V.fill(0); gp.fill(0);
       let any = false;
-      for (const o of list) {
+      for (let o = from[j]; o < from[j + 1]; o++) {
         if (!valid[o]) continue;
         any = true;
-        const r0 = Rres[o * 2], r1 = Rres[o * 2 + 1];
+        const r0 = Rres[o * 2], r1 = Rres[o * 2 + 1], p = o * 6;
         for (let a = 0; a < 3; a++) {
-          gp[a] += Jp[o * 6 + a] * r0 + Jp[o * 6 + 3 + a] * r1;
-          for (let b = 0; b < 3; b++)
-            V[a * 3 + b] += Jp[o * 6 + a] * Jp[o * 6 + b] + Jp[o * 6 + 3 + a] * Jp[o * 6 + 3 + b];
+          const j0 = Jp[p + a], j1 = Jp[p + 3 + a];
+          gp[a] += j0 * r0 + j1 * r1;
+          for (let b = a; b < 3; b++) V[a * 3 + b] += j0 * Jp[p + b] + j1 * Jp[p + 3 + b];
         }
       }
       if (!any) { Vinv.fill(0, j * 9, j * 9 + 9); continue; }
+      V[3] = V[1]; V[6] = V[2]; V[7] = V[5];
       for (let a = 0; a < 3; a++) V[a * 3 + a] *= (1 + lambda);
       const det =
         V[0] * (V[4] * V[8] - V[5] * V[7]) -
@@ -311,7 +323,6 @@ export async function bundleAdjust(problem, opts = {}) {
         V[2] * (V[3] * V[7] - V[4] * V[6]);
       if (Math.abs(det) < 1e-20) { Vinv.fill(0, j * 9, j * 9 + 9); continue; }
       const id = 1 / det;
-      const Vi = Vinv.subarray(j * 9, j * 9 + 9);
       Vi[0] = (V[4] * V[8] - V[5] * V[7]) * id;
       Vi[1] = (V[2] * V[7] - V[1] * V[8]) * id;
       Vi[2] = (V[1] * V[5] - V[2] * V[4]) * id;
@@ -321,95 +332,93 @@ export async function bundleAdjust(problem, opts = {}) {
       Vi[6] = (V[3] * V[7] - V[4] * V[6]) * id;
       Vi[7] = (V[1] * V[6] - V[0] * V[7]) * id;
       Vi[8] = (V[0] * V[4] - V[1] * V[3]) * id;
+      Vinv.set(Vi, j * 9);
       gpAll[j * 3] = gp[0]; gpAll[j * 3 + 1] = gp[1]; gpAll[j * 3 + 2] = gp[2];
 
-      // W blocks per valid obs: Wc = Jc^T Jp (6x3), Wg = Jg^T Jp (4x3)
-      const vlist = list.filter((o) => valid[o]);
-      const Wc = [], Wg = [];
-      for (const o of vlist) {
-        const wc = new Float64Array(18);
-        for (let a = 0; a < 6; a++)
-          for (let b = 0; b < 3; b++)
-            wc[a * 3 + b] = Jc[o * 12 + a] * Jp[o * 6 + b] + Jc[o * 12 + 6 + a] * Jp[o * 6 + 3 + b];
-        Wc.push(wc);
-        const wg = new Float64Array(12);
-        for (let a = 0; a < 4; a++)
-          for (let b = 0; b < 3; b++)
-            wg[a * 3 + b] = Jg[o * 8 + a] * Jp[o * 6 + b] + Jg[o * 8 + 4 + a] * Jp[o * 6 + 3 + b];
-        Wg.push(wg);
+      // per observation: W = Jc^T Jp (6x3), X = W V^-1; the lens's G = sum Jg^T Jp (4x3)
+      let m = 0;
+      G.fill(0);
+      for (let o = from[j]; o < from[j + 1]; o++) {
+        if (!valid[o]) continue;
+        const r0 = Rres[o * 2], r1 = Rres[o * 2 + 1], base = baseOfCam[oc[o]], c = o * 12, q = o * 8, p = o * 6;
+        for (let a = 0; a < NG; a++) {
+          const j0 = Jg[q + a], j1 = Jg[q + 4 + a];
+          gl[a] += j0 * r0 + j1 * r1;
+          for (let b = 0; b < NG; b++) D[a * NG + b] += j0 * Jg[q + b] + j1 * Jg[q + 4 + b];
+          for (let b = 0; b < 3; b++) G[a * 3 + b] += j0 * Jp[p + b] + j1 * Jp[p + 3 + b];
+        }
+        if (base < 0) continue;
+        const own = S.at(base / 6, base / 6);
+        for (let a = 0; a < 6; a++) {
+          const j0 = Jc[c + a], j1 = Jc[c + 6 + a], w = m * 18 + a * 3;
+          g[base + a] += j0 * r0 + j1 * r1;
+          for (let b = 0; b < 6; b++) S.A[own + a * 6 + b] += j0 * Jc[c + b] + j1 * Jc[c + 6 + b];
+          for (let b = 0; b < NG; b++) B[(base + a) * NG + b] += j0 * Jg[q + b] + j1 * Jg[q + 4 + b];
+          const w0 = W[w] = j0 * Jp[p] + j1 * Jp[p + 3], w1 = W[w + 1] = j0 * Jp[p + 1] + j1 * Jp[p + 4], w2 = W[w + 2] = j0 * Jp[p + 2] + j1 * Jp[p + 5];
+          X[w] = w0 * Vi[0] + w1 * Vi[3] + w2 * Vi[6];
+          X[w + 1] = w0 * Vi[1] + w1 * Vi[4] + w2 * Vi[7];
+          X[w + 2] = w0 * Vi[2] + w1 * Vi[5] + w2 * Vi[8];
+        }
+        block[m++] = base / 6;
       }
 
-      // direct H/g contributions
-      for (let ii = 0; ii < vlist.length; ii++) {
-        const o = vlist[ii];
-        const ob = obs[o];
-        const r0 = Rres[o * 2], r1 = Rres[o * 2 + 1];
-        if (camBase(ob.ci) >= 0) {
-          const base = camBase(ob.ci);
+      // the point folded out of the cameras and the lens
+      for (let i = 0; i < m; i++) {
+        const base = block[i] * 6;
+        for (let a = 0; a < 6; a++) {
+          const x0 = X[i * 18 + a * 3], x1 = X[i * 18 + a * 3 + 1], x2 = X[i * 18 + a * 3 + 2];
+          g[base + a] -= x0 * gp[0] + x1 * gp[1] + x2 * gp[2];
+          for (let b = 0; b < NG; b++) B[(base + a) * NG + b] -= x0 * G[b * 3] + x1 * G[b * 3 + 1] + x2 * G[b * 3 + 2];
+        }
+        for (let j = 0; j < m; j++) {
+          const at = S.at(block[i], block[j]);   // -1: the pair the other way round has it
+          if (at < 0) continue;
           for (let a = 0; a < 6; a++) {
-            g[base + a] += Jc[o * 12 + a] * r0 + Jc[o * 12 + 6 + a] * r1;
-            for (let b = 0; b < 6; b++)
-              H[(base + a) * N + base + b] += Jc[o * 12 + a] * Jc[o * 12 + b] + Jc[o * 12 + 6 + a] * Jc[o * 12 + 6 + b];
-            for (let b = 0; b < 4; b++) {
-              const vAB = Jc[o * 12 + a] * Jg[o * 8 + b] + Jc[o * 12 + 6 + a] * Jg[o * 8 + 4 + b];
-              H[(base + a) * N + nCamParams + b] += vAB;
-              H[(nCamParams + b) * N + base + a] += vAB;
-            }
+            const x0 = X[i * 18 + a * 3], x1 = X[i * 18 + a * 3 + 1], x2 = X[i * 18 + a * 3 + 2];
+            for (let b = 0, w = j * 18; b < 6; b++, w += 3) S.A[at + a * 6 + b] -= x0 * W[w] + x1 * W[w + 1] + x2 * W[w + 2];
           }
         }
-        for (let a = 0; a < 4; a++) {
-          g[nCamParams + a] += Jg[o * 8 + a] * r0 + Jg[o * 8 + 4 + a] * r1;
-          for (let b = 0; b < 4; b++)
-            H[(nCamParams + a) * N + nCamParams + b] += Jg[o * 8 + a] * Jg[o * 8 + b] + Jg[o * 8 + 4 + a] * Jg[o * 8 + 4 + b];
-        }
       }
-
-      // Schur folds
-      const ViGp = [
-        Vi[0] * gp[0] + Vi[1] * gp[1] + Vi[2] * gp[2],
-        Vi[3] * gp[0] + Vi[4] * gp[1] + Vi[5] * gp[2],
-        Vi[6] * gp[0] + Vi[7] * gp[1] + Vi[8] * gp[2],
-      ];
-      const foldG = (W, nA, base) => {
-        for (let a = 0; a < nA; a++)
-          g[base + a] -= W[a * 3] * ViGp[0] + W[a * 3 + 1] * ViGp[1] + W[a * 3 + 2] * ViGp[2];
-      };
-      const foldH = (Wa, nA, baseA, Wb, nB, baseB) => {
-        for (let a = 0; a < nA; a++) {
-          const w0 = Wa[a * 3], w1 = Wa[a * 3 + 1], w2 = Wa[a * 3 + 2];
-          const x0 = w0 * Vi[0] + w1 * Vi[3] + w2 * Vi[6];
-          const x1 = w0 * Vi[1] + w1 * Vi[4] + w2 * Vi[7];
-          const x2 = w0 * Vi[2] + w1 * Vi[5] + w2 * Vi[8];
-          for (let b = 0; b < nB; b++)
-            H[(baseA + a) * N + baseB + b] -= x0 * Wb[b * 3] + x1 * Wb[b * 3 + 1] + x2 * Wb[b * 3 + 2];
-        }
-      };
-      for (let ii = 0; ii < vlist.length; ii++) {
-        const ci = obs[vlist[ii]].ci;
-        const bi2 = camBase(ci);
-        if (bi2 >= 0) foldG(Wc[ii], 6, bi2);
-        foldG(Wg[ii], 4, nCamParams);
-        for (let jj = 0; jj < vlist.length; jj++) {
-          const cj = obs[vlist[jj]].ci;
-          const bj2 = camBase(cj);
-          if (bi2 >= 0 && bj2 >= 0) foldH(Wc[ii], 6, bi2, Wc[jj], 6, bj2);
-          if (bi2 >= 0) foldH(Wc[ii], 6, bi2, Wg[jj], 4, nCamParams);
-          if (bj2 >= 0) foldH(Wg[ii], 4, nCamParams, Wc[jj], 6, bj2);
-          foldH(Wg[ii], 4, nCamParams, Wg[jj], 4, nCamParams);
-        }
+      for (let a = 0; a < NG; a++) {
+        const x0 = G[a * 3] * Vi[0] + G[a * 3 + 1] * Vi[3] + G[a * 3 + 2] * Vi[6];
+        const x1 = G[a * 3] * Vi[1] + G[a * 3 + 1] * Vi[4] + G[a * 3 + 2] * Vi[7];
+        const x2 = G[a * 3] * Vi[2] + G[a * 3 + 1] * Vi[5] + G[a * 3 + 2] * Vi[8];
+        gl[a] -= x0 * gp[0] + x1 * gp[1] + x2 * gp[2];
+        for (let b = 0; b < NG; b++) D[a * NG + b] -= x0 * G[b * 3] + x1 * G[b * 3 + 1] + x2 * G[b * 3 + 2];
       }
     }
 
-    // damping + solve
-    for (let a = 0; a < N; a++) H[a * N + a] = H[a * N + a] * (1 + lambda) + 1e-9;
-    const negg = new Float64Array(N);
-    for (let a = 0; a < N; a++) negg[a] = -g[a];
-    const delta = cholSolve(Float64Array.from(H), negg, N);
+    // damping + solve: the cameras for a fixed lens, then what the lens changes in them
+    const damp = (v) => v * (1 + lambda) + 1e-9;
+    for (let i = 0; i < nb; i++) for (let a = 0, at = S.at(i, i); a < 6; a++) S.A[at + a * 7] = damp(S.A[at + a * 7]);
+    for (let a = 0; a < NG; a++) D[a * NG + a] = damp(D[a * NG + a]);
+    let delta = null;
+    if (S.factor()) {
+      const still = S.solve(g), by = [];
+      for (let k = 0; k < NG; k++) by.push(S.solve(Float64Array.from({ length: nCamParams }, (_, r) => B[r * NG + k])));
+      const rhs = new Float64Array(NG);
+      for (let a = 0; a < NG; a++) {
+        rhs[a] = -gl[a];
+        for (let r = 0; r < nCamParams; r++) {
+          rhs[a] += B[r * NG + a] * still[r];
+          for (let b = 0; b < NG; b++) D[a * NG + b] -= B[r * NG + a] * by[b][r];
+        }
+      }
+      const lens = cholSolve(D, rhs, NG);
+      if (lens) {
+        delta = new Float64Array(nCamParams + NG);
+        for (let r = 0; r < nCamParams; r++) {
+          delta[r] = -still[r];
+          for (let b = 0; b < NG; b++) delta[r] -= by[b][r] * lens[b];
+        }
+        delta.set(lens, nCamParams);
+      }
+    }
     if (!delta) { lambda *= 10; if (lambda > 1e8) break; continue; }
 
     // ---- tentative update ----
     const oldCams = cams.map((c) => ({ R: Array.from(c.R), t: c.t.slice() }));
-    const oldPts = points.map((p) => p.slice());
+    const oldPts = P.slice();
     const oldF = f, oldK1 = k1, oldK2 = k2, oldAspect = aspect;
     const oldRigs = [...rigStates.values()].map((st) => ({ st, R: st.R.slice(), t: st.t.slice() }));
 
@@ -437,20 +446,16 @@ export async function bundleAdjust(problem, opts = {}) {
     // back-substitute points: dp = -Vinv (gp + W^T dc)  where
     // (W^T dc)_b = sum_obs Jp_b . (Jc dc + Jg dg)   (residual-space form)
     for (let j = 0; j < np; j++) {
-      const list = ptObs[j];
-      if (!list.length) continue;
-      const Vi = Vinv.subarray(j * 9, j * 9 + 9);
+      if (from[j] === from[j + 1]) continue;
+      const v = j * 9;
       let r0 = gpAll[j * 3], r1 = gpAll[j * 3 + 1], r2 = gpAll[j * 3 + 2];
-      for (const o of list) {
+      for (let o = from[j]; o < from[j + 1]; o++) {
         if (!valid[o]) continue;
-        const ob = obs[o];
+        const base = baseOfCam[oc[o]];
         let q0 = 0, q1 = 0;
-        if (camBase(ob.ci) >= 0) {
-          const base = camBase(ob.ci);
-          for (let a = 0; a < 6; a++) {
-            q0 += Jc[o * 12 + a] * delta[base + a];
-            q1 += Jc[o * 12 + 6 + a] * delta[base + a];
-          }
+        if (base >= 0) for (let a = 0; a < 6; a++) {
+          q0 += Jc[o * 12 + a] * delta[base + a];
+          q1 += Jc[o * 12 + 6 + a] * delta[base + a];
         }
         for (let a = 0; a < 4; a++) {
           q0 += Jg[o * 8 + a] * delta[nCamParams + a];
@@ -460,10 +465,11 @@ export async function bundleAdjust(problem, opts = {}) {
         r1 += Jp[o * 6 + 1] * q0 + Jp[o * 6 + 4] * q1;
         r2 += Jp[o * 6 + 2] * q0 + Jp[o * 6 + 5] * q1;
       }
-      points[j][0] -= Vi[0] * r0 + Vi[1] * r1 + Vi[2] * r2;
-      points[j][1] -= Vi[3] * r0 + Vi[4] * r1 + Vi[5] * r2;
-      points[j][2] -= Vi[6] * r0 + Vi[7] * r1 + Vi[8] * r2;
+      P[j * 3] -= Vinv[v] * r0 + Vinv[v + 1] * r1 + Vinv[v + 2] * r2;
+      P[j * 3 + 1] -= Vinv[v + 3] * r0 + Vinv[v + 4] * r1 + Vinv[v + 5] * r2;
+      P[j * 3 + 2] -= Vinv[v + 6] * r0 + Vinv[v + 7] * r1 + Vinv[v + 8] * r2;
     }
+    readCams();
 
     const now = evalCostRms(f, k1, k2, aspect);
     if (now.cost < cost) {
@@ -474,7 +480,7 @@ export async function bundleAdjust(problem, opts = {}) {
       if (rel < 1e-5) break;
     } else {
       for (let ci = 0; ci < nc; ci++) { cams[ci].R = oldCams[ci].R; cams[ci].t = oldCams[ci].t; }
-      for (let j = 0; j < np; j++) points[j] = oldPts[j];
+      P.set(oldPts); readCams();
       for (const o of oldRigs) { o.st.R = o.R; o.st.t = o.t; }
       f = oldF; k1 = oldK1; k2 = oldK2; aspect = oldAspect;
       lambda *= 10;
@@ -482,6 +488,7 @@ export async function bundleAdjust(problem, opts = {}) {
     }
   }
 
+  for (let j = 0; j < np; j++) for (let k = 0; k < 3; k++) points[j][k] = P[j * 3 + k];
   const after = evalCostRms(f, k1, k2, aspect);
   return { fScale: f / problem.f, f, k1, k2, aspect, rmsBefore: before.rms, rmsAfter: after.rms, iters };
 }

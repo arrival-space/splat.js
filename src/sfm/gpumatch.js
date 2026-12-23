@@ -12,9 +12,10 @@
 
 const WGSL = /* wgsl */`
 struct Job { offA: u32, nA: u32, offB: u32, nB: u32, outOff: u32, p0: u32, p1: u32, p2: u32 }
-@group(0) @binding(0) var<storage, read> descs: array<u32>;
+@group(0) @binding(0) var<storage, read> descsA: array<u32>;
 @group(0) @binding(1) var<storage, read> jobs: array<Job>;
 @group(0) @binding(2) var<storage, read_write> outBuf: array<u32>;
+@group(0) @binding(3) var<storage, read> descsB: array<u32>;
 
 var<workgroup> tileB: array<u32, 2048>; // 64 descriptors x 32 u32
 
@@ -27,14 +28,14 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li: 
   var bestIdx = 0xFFFFFFFFu;
   var da: array<u32, 32>;
   if (a < job.nA) {
-    for (var k = 0u; k < 32u; k = k + 1u) { da[k] = descs[job.offA + a * 32u + k]; }
+    for (var k = 0u; k < 32u; k = k + 1u) { da[k] = descsA[job.offA + a * 32u + k]; }
   }
   let nTiles = (job.nB + 63u) / 64u;
   for (var t = 0u; t < nTiles; t = t + 1u) {
     let bBase = t * 64u;
     let bLoad = bBase + li.x;
     for (var k = 0u; k < 32u; k = k + 1u) {
-      tileB[li.x * 32u + k] = select(0u, descs[job.offB + bLoad * 32u + k], bLoad < job.nB);
+      tileB[li.x * 32u + k] = select(0u, descsB[job.offB + bLoad * 32u + k], bLoad < job.nB);
     }
     workgroupBarrier();
     if (a < job.nA) {
@@ -81,9 +82,15 @@ function getPipeline(device) {
   return p;
 }
 
+// One submit is kept near this long, so that a slow chip answers in time (Windows resets the
+// graphics card after about two seconds of one job: 113 photos hung an integrated AMD) and a
+// fast one is not held up by the round trips. The first one is small on purpose.
+const SUBMIT_MS = 150, FIRST_WORK = 1e8, MAX_WORDS = 24_000_000;   // work: descriptor distances; words: 96 MB of answers
+const BLOCK_BYTES = 512 * 1024 * 1024;                             // descriptors on the GPU at once: two of these at most
+
 /** Match all pairs on GPU. feats: array of { n, desc: Uint8Array(n*128) }.
  *  pairs: [[i, j], ...]. Returns Array (parallel to pairs) of flat match
- *  arrays [ia0, ib0, ia1, ib1, ...].
+ *  arrays [ia0, ib0, ia1, ib1, ...] (Uint16Array).
  *  extDevice: a caller-owned GPUDevice (recommended — share it with the
  *  trainer); when omitted a temporary device is created and destroyed. */
 export async function gpuMatchAll(feats, pairs, ratio = 0.8, log = () => {}, extDevice = null, onProgress = null) {
@@ -104,108 +111,108 @@ export async function gpuMatchAll(feats, pairs, ratio = 0.8, log = () => {}, ext
     });
     ownDevice = true;
   }
-  const pipeline = getPipeline(device);
+  const pipeline = getPipeline(device), U = GPUBufferUsage;
 
-  // upload all descriptors once (concatenated, u32 view of the uint8 data)
-  const offsets = new Array(feats.length);
-  let totalWords = 0;
-  for (let i = 0; i < feats.length; i++) {
-    offsets[i] = totalWords;
-    totalWords += feats[i].n * 32;
-  }
-  const descData = new Uint32Array(totalWords);
-  for (let i = 0; i < feats.length; i++) {
-    const bytes = feats[i].desc;
-    descData.set(new Uint32Array(bytes.buffer, bytes.byteOffset, feats[i].n * 32), offsets[i]);
-  }
-  const descBuf = device.createBuffer({ size: Math.max(16, descData.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  device.queue.writeBuffer(descBuf, 0, descData);
-
-  // jobs: two per pair (A->B and B->A)
-  const jobList = [];
-  let outWords = 0;
-  let maxNA = 0;
-  for (const [i, j] of pairs) {
-    jobList.push({ offA: offsets[i], nA: feats[i].n, offB: offsets[j], nB: feats[j].n, outOff: outWords });
-    outWords += feats[i].n * 3;
-    jobList.push({ offA: offsets[j], nA: feats[j].n, offB: offsets[i], nB: feats[i].n, outOff: outWords });
-    outWords += feats[j].n * 3;
-    maxNA = Math.max(maxNA, feats[i].n, feats[j].n);
-  }
-
-  // chunk jobs so the output buffer stays modest
-  const results = new Array(pairs.length);
-  const CHUNK_WORDS = 24_000_000; // 96MB
-  let jStart = 0;
-  while (jStart < jobList.length) {
-    let jEnd = jStart, words = 0;
-    while (jEnd + 1 < jobList.length + 1 && jEnd < jobList.length) {
-      const w = jobList[jEnd].nA * 3 + jobList[jEnd + 1].nA * 3;
-      if (words + w > CHUNK_WORDS && jEnd > jStart) break;
-      words += w;
-      jEnd += 2; // keep the two jobs of a pair together
+  // the photographs in blocks that fit one binding; mostly there is one
+  const blockBytes = Math.min(BLOCK_BYTES, device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize);
+  const blockOf = [], offsets = [], blocks = [];
+  feats.forEach((f, i) => {
+    const last = blocks[blocks.length - 1];
+    if (!last || (last.words + f.n * 32) * 4 > blockBytes) blocks.push({ from: i, words: 0, buf: null });
+    const b = blocks[blocks.length - 1];
+    blockOf.push(blocks.length - 1); offsets.push(b.words); b.words += f.n * 32; b.to = i + 1;
+  });
+  const blockBuf = (k) => {
+    const b = blocks[k];
+    if (!b.buf) {
+      const data = new Uint32Array(Math.max(4, b.words));
+      for (let i = b.from; i < b.to; i++) data.set(new Uint32Array(feats[i].desc.buffer, feats[i].desc.byteOffset, feats[i].n * 32), offsets[i]);
+      b.buf = device.createBuffer({ size: data.byteLength, usage: U.STORAGE | U.COPY_DST });
+      device.queue.writeBuffer(b.buf, 0, data);
     }
-    const chunk = jobList.slice(jStart, jEnd);
-    const base = chunk[0].outOff;
-    const chunkWords = chunk.reduce((s, jb) => s + jb.nA * 3, 0);
-    const jobData = new Uint32Array(chunk.length * 8);
-    chunk.forEach((jb, k) => {
-      jobData[k * 8] = jb.offA; jobData[k * 8 + 1] = jb.nA;
-      jobData[k * 8 + 2] = jb.offB; jobData[k * 8 + 3] = jb.nB;
-      jobData[k * 8 + 4] = jb.outOff - base;
-    });
-    const jobBuf = device.createBuffer({ size: jobData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(jobBuf, 0, jobData);
-    const outBuf = device.createBuffer({ size: chunkWords * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    const readBuf = device.createBuffer({ size: chunkWords * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    const bind = device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: descBuf } },
-        { binding: 1, resource: { buffer: jobBuf } },
-        { binding: 2, resource: { buffer: outBuf } },
-      ],
-    });
-    const enc = device.createCommandEncoder();
-    const pass = enc.beginComputePass();
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, bind);
-    pass.dispatchWorkgroups(Math.ceil(maxNA / 64), chunk.length);
-    pass.end();
-    enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, chunkWords * 4);
-    device.queue.submit([enc.finish()]);
-    await readBuf.mapAsync(GPUMapMode.READ);
-    const data = new Uint32Array(readBuf.getMappedRange()).slice();
-    readBuf.unmap();
-    outBuf.destroy(); jobBuf.destroy(); readBuf.destroy();
+    return b.buf;
+  };
+  const groups = new Map();   // the pairs by the two blocks they need
+  pairs.forEach(([i, j], p) => {
+    const k = blockOf[i] * blocks.length + blockOf[j];
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(p);
+  });
 
-    // CPU: ratio + cross-check per pair in this chunk
-    const r2 = ratio * ratio;
-    for (let k = 0; k + 1 < chunk.length; k += 2) {
-      const jA = chunk[k], jB = chunk[k + 1];
-      const offA = jA.outOff - base, offB = jB.outOff - base;
-      const pairIdx = (jStart + k) / 2;
-      const m = [];
-      for (let a = 0; a < jA.nA; a++) {
-        const bi = data[offA + a * 3];
-        const d1 = data[offA + a * 3 + 1];
-        const d2 = data[offA + a * 3 + 2];
-        if (bi === 0xFFFFFFFF || d1 >= r2 * d2) continue;
-        // cross check + B-side ratio
-        const ba = data[offB + bi * 3];
-        const bd1 = data[offB + bi * 3 + 1];
-        const bd2 = data[offB + bi * 3 + 2];
-        if (ba === a && bd1 < r2 * bd2) m.push(a, bi);
+  const results = new Array(pairs.length), r2 = ratio * ratio;
+  let budget = FIRST_WORK, done = 0;
+  for (const [key, list] of [...groups].sort((a, b) => a[0] - b[0])) {
+    const bi = Math.floor(key / blocks.length), bj = key % blocks.length;
+    blocks.forEach((b, k) => { if (b.buf && k !== bi && k !== bj) { b.buf.destroy(); b.buf = null; } });
+    for (let at = 0; at < list.length;) {
+      let end = at, words = 0, work = 0, maxN = 0;
+      while (end < list.length) {
+        const [i, j] = pairs[list[end]], w = (feats[i].n + feats[j].n) * 3;
+        if (end > at && (words + w > MAX_WORDS || work > budget)) break;
+        words += w; work += 2 * feats[i].n * feats[j].n; maxN = Math.max(maxN, feats[i].n, feats[j].n); end++;
       }
-      results[pairIdx] = m;
+      // the i side against j, then the j side against i
+      const count = end - at, there = new Uint32Array(count * 8), back = new Uint32Array(count * 8), outAt = new Uint32Array(count * 2);
+      for (let k = 0, out = 0; k < count; k++) {
+        const [i, j] = pairs[list[at + k]];
+        there.set([offsets[i], feats[i].n, offsets[j], feats[j].n, outAt[2 * k] = out], k * 8); out += feats[i].n * 3;
+        back.set([offsets[j], feats[j].n, offsets[i], feats[i].n, outAt[2 * k + 1] = out], k * 8); out += feats[j].n * 3;
+      }
+      const size = Math.max(16, words * 4), outBuf = device.createBuffer({ size, usage: U.STORAGE | U.COPY_SRC });
+      const readBuf = device.createBuffer({ size, usage: U.MAP_READ | U.COPY_DST }), jobBufs = [];
+      const enc = device.createCommandEncoder(), pass = enc.beginComputePass();
+      pass.setPipeline(pipeline);
+      for (const [jobs, a, b] of [[there, bi, bj], [back, bj, bi]]) {
+        const jobBuf = device.createBuffer({ size: jobs.byteLength, usage: U.STORAGE | U.COPY_DST });
+        device.queue.writeBuffer(jobBuf, 0, jobs); jobBufs.push(jobBuf);
+        pass.setBindGroup(0, device.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [blockBuf(a), jobBuf, outBuf, blockBuf(b)].map((buffer, binding) => ({ binding, resource: { buffer } })),
+        }));
+        pass.dispatchWorkgroups(Math.ceil(maxN / 64), count);
+      }
+      pass.end();
+      enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, size);
+      const t = performance.now();
+      device.queue.submit([enc.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      budget = Math.max(FIRST_WORK / 10, Math.min(4 * budget, work * SUBMIT_MS / Math.max(1, performance.now() - t)));
+
+      // CPU: ratio + cross-check per pair
+      const data = new Uint32Array(readBuf.getMappedRange());
+      for (let k = 0; k < count; k++) {
+        const nA = feats[pairs[list[at + k]][0]].n, offA = outAt[2 * k], offB = outAt[2 * k + 1], m = [];
+        for (let a = 0; a < nA; a++) {
+          const b = data[offA + a * 3], d1 = data[offA + a * 3 + 1], d2 = data[offA + a * 3 + 2];
+          if (b === 0xFFFFFFFF || d1 >= r2 * d2) continue;
+          if (data[offB + b * 3] === a && data[offB + b * 3 + 1] < r2 * data[offB + b * 3 + 2]) m.push(a, b);
+        }
+        results[list[at + k]] = Uint16Array.from(m);
+      }
+      readBuf.unmap();
+      for (const b of [outBuf, readBuf, ...jobBufs]) b.destroy();
+      at = end; done += count;
+      // the UI otherwise sits on the previous beat for the whole matcher (a
+      // 250-photo set is 18 k pairs; minutes on a phone GPU)
+      if (onProgress) { try { onProgress(done, pairs.length); } catch {} }
     }
-    jStart = jEnd;
-    // the UI otherwise sits on the previous beat for the whole matcher (a
-    // 250-photo set is 18 k pairs; minutes on a phone GPU)
-    if (onProgress) { try { onProgress(jStart >> 1, pairs.length); } catch {} }
   }
-  descBuf.destroy();
+  for (const b of blocks) if (b.buf) b.buf.destroy();
   if (ownDevice) device.destroy();
   log(`  GPU matching: ${pairs.length} pairs in ${((performance.now() - t0) / 1000).toFixed(1)}s`);
   return results;
+}
+
+const FEW = 256;   // landmarks a photograph is recognised by
+
+/** How many of their few largest landmarks two photographs share, for every pair: enough to say
+ *  which are worth comparing in full, at a hundredth of the price. */
+export async function gpuGlance(feats, pairs, log, device, onProgress) {
+  const few = feats.map((f) => {
+    const n = Math.min(FEW, f.n), top = Array.from({ length: f.n }, (_, k) => k).sort((a, b) => f.scale[b] - f.scale[a]).slice(0, n);
+    const desc = new Uint8Array(n * 128);
+    top.forEach((k, i) => desc.set(f.desc.subarray(k * 128, k * 128 + 128), i * 128));
+    return { n, desc };
+  });
+  return (await gpuMatchAll(few, pairs, 0.8, log, device, onProgress)).map((m) => m.length / 2);
 }

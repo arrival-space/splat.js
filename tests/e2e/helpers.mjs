@@ -100,21 +100,20 @@ export function paramStats(page) {
   });
 }
 
-/** Validity of the decoded (possibly undistorted) training frames — all-NaN
- *  rgb here is exactly the fFeat regression this suite exists to catch. */
+/** Validity of the decoded (possibly undistorted) training frames — no picture left
+ *  here is exactly the fFeat regression this suite exists to catch. */
 export function frameStats(page) {
   return page.evaluate(() => {
     const ses = window.__splat.session;
     const f = ses.frames[0];
-    let sum = 0, nan = 0;
-    const L = Math.min(f.rgb.length, 300000);
+    let sum = 0, none = 0;
+    const L = Math.min(f.rgba.length / 4, 100000);
     for (let i = 0; i < L; i++) {
-      const v = f.rgb[i];
-      if (Number.isNaN(v)) nan++; else sum += v;
+      if (!f.rgba[i * 4 + 3]) none++; else sum += (f.rgba[i * 4] + f.rgba[i * 4 + 1] + f.rgba[i * 4 + 2]) / 765;
     }
     return {
-      rgbMean: sum / (L - nan || 1),
-      nanFrac: nan / L,
+      rgbMean: sum / (L - none || 1),
+      noneFrac: none / L,
       k1: ses.recon.k1,
       fFeat: ses.recon.fFeat ?? null,
     };

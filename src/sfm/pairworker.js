@@ -4,10 +4,10 @@
 // 60 s of the precise Truck solve on a desktop, and a frozen page on phones.
 // Pairs are independent, so a pool of these does the same work in parallel;
 // each pair carries its own RNG seed so results do not depend on the split.
-import { ransacE, makeRng } from './geometry.js';
+import { ransacE, makeRng, decomposeE, selectPose } from './geometry.js';
 
 self.onmessage = (e) => {
-  const { batch } = e.data;   // [{ idx, x1, x2 (Float32Array, 2 per match), thresh, seed, maxIters }]
+  const { batch } = e.data;   // [{ idx, x1, x2 (Float32Array, 2 per match), thresh, seed, maxIters, pose: also how the second camera stands to the first }]
   const out = [];
   const buffers = [];
   for (const p of batch) {
@@ -20,7 +20,8 @@ self.onmessage = (e) => {
     const stats = p.debug ? {} : null;
     const res = ransacE(x1s, x2s, p.thresh, makeRng(p.seed), p.maxIters, stats);
     const inliers = res ? Int32Array.from(res.inliers) : null;
-    out.push({ idx: p.idx, inliers, stats });
+    const at = p.pose && res ? selectPose(decomposeE(res.U, res.V), x1s, x2s, res.inliers) : null;
+    out.push({ idx: p.idx, inliers, stats, pose: at });
     if (inliers) buffers.push(inliers.buffer);
   }
   self.postMessage({ out }, buffers);

@@ -114,13 +114,13 @@ function along(points, cams) {
   });
 }
 
-/** a frame at half the size; a pixel without a picture (-1, the lens correction's border) stays one */
+/** a frame at half the size; a pixel without a picture (fourth channel 0, the lens correction's border) stays one */
 function half(im) {
-  const w = im.tw >> 1, h = im.th >> 1, rgb = new Float32Array(w * h * 3);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) {
-    const at = 3 * (2 * y * im.tw + 2 * x) + c, below = at + 3 * im.tw;
-    const four = [im.rgb[at], im.rgb[at + 3], im.rgb[below], im.rgb[below + 3]];
-    rgb[3 * (y * w + x) + c] = Math.min(...four) < 0 ? -1 : (four[0] + four[1] + four[2] + four[3]) / 4;
+  const w = im.tw >> 1, h = im.th >> 1, from = im.rgba, rgba = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const at = 4 * (2 * y * im.tw + 2 * x), below = at + 4 * im.tw, o = 4 * (y * w + x);
+    if (!(from[at + 3] && from[at + 7] && from[below + 3] && from[below + 7])) continue;
+    for (let c = 0; c < 4; c++) rgba[o + c] = (from[at + c] + from[at + 4 + c] + from[below + c] + from[below + 4 + c]) / 4;
   }
-  return { ...im, tw: w, th: h, rgb };
+  return { ...im, tw: w, th: h, rgba };
 }

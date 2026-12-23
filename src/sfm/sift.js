@@ -21,41 +21,47 @@ const MAX_ORI = 2;        // orientations per keypoint (COLMAP default 2)
 const DW = 4;             // descriptor width (4x4 cells)
 const DB = 8;             // orientation bins per cell
 
+// The scale pyramid's pictures, kept from one photograph to the next: 100 MB of them fresh for
+// every one made a pool of workers wait for each other. In call order, so equal sizes meet.
+const kept = [];
+let used = 0;
+function picture(length) {
+  if (!kept[used] || kept[used].length !== length) kept[used] = new Float32Array(length);
+  return kept[used++];
+}
+
 function gaussianBlur(src, w, h, sigma) {
   const r = Math.max(1, Math.ceil(sigma * 3));
   const k = new Float32Array(2 * r + 1);
   let sum = 0;
   for (let i = -r; i <= r; i++) { k[i + r] = Math.exp(-(i * i) / (2 * sigma * sigma)); sum += k[i + r]; }
   for (let i = 0; i < k.length; i++) k[i] /= sum;
-  const tmp = new Float32Array(w * h);
-  const dst = new Float32Array(w * h);
+  const tmp = picture(w * h), dst = picture(w * h);
+  const line = new Float64Array(w + 2 * r), acc = new Float64Array(w);   // a row with its edges repeated · a row of sums
   for (let y = 0; y < h; y++) {
     const off = y * w;
+    for (let x = 0; x < r; x++) { line[x] = src[off]; line[w + r + x] = src[off + w - 1]; }
+    for (let x = 0; x < w; x++) line[r + x] = src[off + x];
     for (let x = 0; x < w; x++) {
       let v = 0;
-      for (let i = -r; i <= r; i++) {
-        const xx = Math.min(w - 1, Math.max(0, x + i));
-        v += src[off + xx] * k[i + r];
-      }
+      for (let i = 0; i <= 2 * r; i++) v += line[x + i] * k[i];
       tmp[off + x] = v;
     }
   }
   for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let v = 0;
-      for (let i = -r; i <= r; i++) {
-        const yy = Math.min(h - 1, Math.max(0, y + i));
-        v += tmp[yy * w + x] * k[i + r];
-      }
-      dst[y * w + x] = v;
+    acc.fill(0);
+    for (let i = -r; i <= r; i++) {
+      const from = Math.min(h - 1, Math.max(0, y + i)) * w, f = k[i + r];
+      for (let x = 0; x < w; x++) acc[x] += tmp[from + x] * f;
     }
+    dst.set(acc, y * w);
   }
   return dst;
 }
 
 function downsample2(src, w, h) {
   const nw = w >> 1, nh = h >> 1;
-  const dst = new Float32Array(nw * nh);
+  const dst = picture(nw * nh);
   for (let y = 0; y < nh; y++)
     for (let x = 0; x < nw; x++)
       dst[y * nw + x] = src[(2 * y) * w + 2 * x];
@@ -63,14 +69,16 @@ function downsample2(src, w, h) {
 }
 
 /** Extract SIFT keypoints + descriptors.
- *  gray: Float32Array 0..1. Returns { n, x, y, scale, angle, desc(Uint8Array n*128) }. */
+ *  gray: 0..1 floats, or bytes. Returns { n, x, y, scale, angle, desc(Uint8Array n*128) }. */
 export function detectSift(gray, w, h, maxFeats = 4000, firstOctave = 0, peakScale = 1) {
   const PT = PEAK_THRESH * peakScale;
+  used = 0;
+  if (gray instanceof Uint8Array) gray = Float32Array.from(gray, (v) => v / 255);
   let baseImg = gray, bw = w, bh = h;
   if (firstOctave === -1) {
     // 2x upsample (bilinear) — more small-scale features, 4x the work
     const nw = w * 2, nh = h * 2;
-    const up = new Float32Array(nw * nh);
+    const up = picture(nw * nh);
     for (let y = 0; y < nh; y++) {
       const sy = Math.min(h - 1.001, y / 2);
       const y0 = sy | 0, ty = sy - y0;
@@ -109,8 +117,8 @@ export function detectSift(gray, w, h, maxFeats = 4000, firstOctave = 0, peakSca
     // DoG stack
     const D = [];
     for (let s = 0; s < S + 2; s++) {
-      const d = new Float32Array(ow * oh);
-      for (let i = 0; i < ow * oh; i++) d[i] = G[s + 1][i] - G[s][i];
+      const d = picture(ow * oh), a = G[s + 1], b = G[s];
+      for (let i = 0; i < ow * oh; i++) d[i] = a[i] - b[i];
       D.push(d);
     }
     // extrema in D[1..S]
@@ -126,12 +134,9 @@ export function detectSift(gray, w, h, maxFeats = 4000, firstOctave = 0, peakSca
           for (let dy = -1; dy <= 1 && (isMax || isMin); dy++)
             for (let dx = -1; dx <= 1 && (isMax || isMin); dx++) {
               const j = i + dy * ow + dx;
-              for (const dd of [d0a, d1, d2]) {
-                const u = dd[j];
-                if (dd === d1 && j === i) continue;
-                if (u >= v) isMax = false;
-                if (u <= v) isMin = false;
-              }
+              const a = d0a[j], b = d1[j], c = d2[j];
+              if (a >= v || c >= v || (b >= v && j !== i)) isMax = false;
+              if (a <= v || c <= v || (b <= v && j !== i)) isMin = false;
             }
           if (!isMax && !isMin) continue;
           // 3D quadratic refinement
@@ -212,11 +217,11 @@ export function detectSift(gray, w, h, maxFeats = 4000, firstOctave = 0, peakSca
         const i = yy * ow + xx;
         const gx = (L[i + 1] - L[i - 1]) / 2;
         const gy = (L[i + ow] - L[i - ow]) / 2;
-        const mag = Math.hypot(gx, gy);
+        const mag = Math.sqrt(gx * gx + gy * gy);
         const ang = Math.atan2(gy, gx);
         const wgt = Math.exp(-(dx * dx + dy * dy) / (2 * sig * sig));
         let bin = Math.round((ang / (2 * Math.PI)) * ORI_BINS);
-        bin = ((bin % ORI_BINS) + ORI_BINS) % ORI_BINS;
+        if (bin < 0) bin += ORI_BINS; else if (bin >= ORI_BINS) bin -= ORI_BINS;
         hist[bin] += mag * wgt;
       }
     }
@@ -279,9 +284,10 @@ function describeSift(L, ow, oh, xf, yf, sig, theta) {
       const i = yy * ow + xx;
       const gx = (L[i + 1] - L[i - 1]) / 2;
       const gy = (L[i + ow] - L[i - ow]) / 2;
-      const mag = Math.hypot(gx, gy);
+      const mag = Math.sqrt(gx * gx + gy * gy);
       let ang = Math.atan2(gy, gx) - theta;
-      ang = ((ang % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+      while (ang < 0) ang += 2 * Math.PI;           // the remainder operator is slow
+      while (ang >= 2 * Math.PI) ang -= 2 * Math.PI;
       const ob = (ang / (2 * Math.PI)) * DB;
       const wgt = Math.exp(-(u - (DW / 2 - 0.5)) * (u - (DW / 2 - 0.5)) / (2 * (DW / 2) * (DW / 2))
                           - (v - (DW / 2 - 0.5)) * (v - (DW / 2 - 0.5)) / (2 * (DW / 2) * (DW / 2))) * mag;

@@ -70,7 +70,7 @@ test('pause -> checkpoint -> reload -> resume, model intact and learning', async
 
   // the resumed session must be training against REAL targets
   const fr = await frameStats(page);
-  expect(fr.nanFrac).toBe(0);
+  expect(fr.noneFrac).toBeLessThan(0.2);
   expect(fr.rgbMean).toBeGreaterThan(0.05);
   if (Math.abs(fr.k1) >= 0.01) expect(fr.fFeat).not.toBeNull();
 

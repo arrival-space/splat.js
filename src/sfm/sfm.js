@@ -16,7 +16,7 @@
 
 import { detectAndDescribe, detectAndDescribeMS } from './features.js';
 import { detectSift, matchSift } from './sift.js';
-import { gpuMatchAll } from './gpumatch.js';
+import { gpuMatchAll, gpuGlance } from './gpumatch.js';
 import { matchDescriptors } from './matching.js';
 import {
   I3, ransacE, decomposeE, selectPose, triangulateN, parallaxAngle,
@@ -68,6 +68,7 @@ export const SOLVE_TIERS = {
 };
 export const solveTierOpts = (name) => ({ ...(SOLVE_TIERS[name] || SOLVE_TIERS.standard) });
 
+const asFloats = (gray) => (gray instanceof Uint8Array ? Float32Array.from(gray, (v) => v / 255) : gray);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 class UnionFind {
@@ -118,6 +119,44 @@ function buildPairs(n, profile = 'walk') {
       for (let j = i + win + 2; j < n; j += dense ? 2 : orbit ? 3 : 4) add(i, j);
   }
   return pairs;
+}
+
+// Which pairs are worth comparing in full, whatever their order: those that share landmarks at a
+// glance (gpuGlance), each photograph with the ones it shares most with, and with its neighbours
+// in capture order. A set's cost then grows with its size, not with the square of it, and a place
+// seen again an hour later is found. MEASURED 2026-12-23, share of the useful pairs among all
+// (they carry 99 % of the matches): a museum walk of 300 photos 99 %, truck 94 %.
+const SHARE = 3, PARTNERS = 60, NEXT = 5;
+function likelyPairs(n, all, shared) {
+  const by = Array.from({ length: n }, () => []);
+  all.forEach(([i, j], k) => { if (shared[k] >= SHARE) { by[i].push(k); by[j].push(k); } });
+  const take = new Uint8Array(all.length);
+  for (const list of by) for (const k of list.sort((a, b) => shared[b] - shared[a] || a - b).slice(0, PARTNERS)) take[k] = 1;
+  return all.filter(([i, j], k) => take[k] || j - i <= NEXT);
+}
+
+/** jobs on a pool of pairworker.js, in batches: message(job) is what a worker gets, take(result)
+ *  what it answers */
+async function onPairWorkers(jobs, message, take, count, checkAbort) {
+  const workers = Array.from({ length: count }, () => new Worker(new URL('./pairworker.js', import.meta.url), { type: 'module' }));
+  let next = 0, done = 0;
+  try {
+    await new Promise((resolve, reject) => {
+      const feed = (wk) => {
+        if (next >= jobs.length) return;
+        const slice = jobs.slice(next, next + 24);
+        next += slice.length;
+        wk.onmessage = (e) => {
+          try { checkAbort(); e.data.out.forEach(take); } catch (err) { reject(err); return; }
+          done += e.data.out.length;
+          if (done >= jobs.length) resolve(); else feed(wk);
+        };
+        wk.onerror = (err) => reject(new Error('pair worker: ' + (err.message || err)));
+        wk.postMessage({ batch: slice.map(message) });
+      };
+      workers.forEach(feed);
+    });
+  } finally { workers.forEach((w) => w.terminate()); }
 }
 
 // ---- subpixel observation refinement (Lucas-Kanade) ----
@@ -243,35 +282,36 @@ function extendTracks(feats, tracks, poses, K, regList, k1, k2, im0, vlog) {
   const descDist = isSift
     ? (dA, oA, dB, oB) => {
         let s = 0;
-        for (let k = 0; k < 128; k++) {
-          const d = dA[oA + k] - dB[oB + k];
-          s += d * d;
+        for (let k = 0; k < 128; k += 8) {
+          for (let q = k; q < k + 8; q++) { const d = dA[oA + q] - dB[oB + q]; s += d * d; }
           if (s > DMAX) return s;
         }
         return s;
       }
     : hamming;
 
-  // spatial grid + claimed flags per registered image
+  // spatial grid + claimed flags per registered image: the features in the order of their cells,
+  // start[c] to start[c + 1] are cell c's
   const gw = Math.ceil(w / CELL), gh = Math.ceil(h / CELL);
-  const grid = new Map();     // img -> Map(cell -> [featIdx])
-  const claimed = new Map();  // img -> Uint8Array(nFeats)
+  const grid = [], claimed = [];
   for (const img of regList) {
-    const f = feats[img];
-    const g = new Map();
+    const f = feats[img], cell = new Int32Array(f.n), start = new Int32Array(gw * gh + 1), list = new Int32Array(f.n);
     for (let i = 0; i < f.n; i++) {
-      const c = Math.min(gh - 1, Math.max(0, (f.y[i] / CELL) | 0)) * gw +
-                Math.min(gw - 1, Math.max(0, (f.x[i] / CELL) | 0));
-      let a = g.get(c);
-      if (!a) g.set(c, a = []);
-      a.push(i);
+      cell[i] = Math.min(gh - 1, Math.max(0, (f.y[i] / CELL) | 0)) * gw + Math.min(gw - 1, Math.max(0, (f.x[i] / CELL) | 0));
+      start[cell[i] + 1]++;
     }
-    grid.set(img, g);
-    claimed.set(img, new Uint8Array(f.n));
+    for (let c = 0; c < gw * gh; c++) start[c + 1] += start[c];
+    const next = start.slice();
+    for (let i = 0; i < f.n; i++) list[next[cell[i]]++] = i;
+    grid[img] = { start, list };
+    claimed[img] = new Uint8Array(f.n);
   }
+  // the cameras as plain numbers: every point is projected into every one of them
+  const cam = new Float64Array(regList.length * 12);
+  regList.forEach((img, i) => { cam.set(poses[img].R, i * 12); cam.set(poses[img].t, i * 12 + 9); });
   for (const tr of tracks)
     for (const o of tr.obs) {
-      const cl = claimed.get(o.img);
+      const cl = claimed[o.img];
       if (cl) cl[o.feat] = 1;
     }
 
@@ -287,40 +327,33 @@ function extendTracks(feats, tracks, poses, K, regList, k1, k2, im0, vlog) {
     if (!tr.X) continue;
     const okObs = tr.obs.filter((o) => o.ok && poses[o.img]);
     if (okObs.length < 2) continue;
-    const has = new Set(tr.obs.map((o) => o.img)); // incl. rejected obs
+    const has = new Set(tr.obs.map((o) => o.img)), X = tr.X; // incl. rejected obs
     // representative descriptors (cap for speed)
     const descs = okObs.slice(0, 6).map((o) => ({ d: feats[o.img].desc, off: o.feat * STRIDE }));
-    for (const img of regList) {
-      if (has.has(img)) continue;
-      const R = poses[img].R, t = poses[img].t, X = tr.X;
-      const pz = R[6]*X[0] + R[7]*X[1] + R[8]*X[2] + t[2];
+    for (let ri = 0; ri < regList.length; ri++) {
+      const c = ri * 12, pz = cam[c + 6] * X[0] + cam[c + 7] * X[1] + cam[c + 8] * X[2] + cam[c + 11];
       if (pz < 1e-9) continue;
-      const x = (R[0]*X[0] + R[1]*X[1] + R[2]*X[2] + t[0]) / pz;
-      const y = (R[3]*X[0] + R[4]*X[1] + R[5]*X[2] + t[1]) / pz;
+      const x = (cam[c] * X[0] + cam[c + 1] * X[1] + cam[c + 2] * X[2] + cam[c + 9]) / pz;
+      const y = (cam[c + 3] * X[0] + cam[c + 4] * X[1] + cam[c + 5] * X[2] + cam[c + 10]) / pz;
+      const img = regList[ri];
       const r2 = x*x + y*y;
       const D = 1 + k1*r2 + k2*r2*r2;
       const u = K[img].f * x * D + K[img].cx;
       const v = K[img].f * K[img].a * y * D + K[img].cy;
       if (!(u > MARGIN && u < w - MARGIN && v > MARGIN && v < h - MARGIN)) continue;
-      const f = feats[img], g = grid.get(img), cl = claimed.get(img);
-      const cu = (u / CELL) | 0, cv = (v / CELL) | 0;
+      if (has.has(img)) continue;
+      const f = feats[img], { start, list } = grid[img], cl = claimed[img];
       let best = -1, bestHam = DMAX + 1, bestD2 = Infinity;
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dx = -1; dx <= 1; dx++) {
-          const cy2 = cv + dy, cx2 = cu + dx;
-          if (cx2 < 0 || cy2 < 0 || cx2 >= gw || cy2 >= gh) continue;
-          const cell = g.get(cy2 * gw + cx2);
-          if (!cell) continue;
-          for (const fi of cell) {
-            if (cl[fi]) continue;
-            const du = f.x[fi] - u, dv = f.y[fi] - v;
-            const d2 = du*du + dv*dv;
-            if (d2 > RADIUS * RADIUS) continue;
-            let hm = Infinity;
-            for (const dd of descs) hm = Math.min(hm, descDist(f.desc, fi * STRIDE, dd.d, dd.off));
-            if (hm < bestHam || (hm === bestHam && d2 < bestD2)) { best = fi; bestHam = hm; bestD2 = d2; }
-          }
-        }
+      const x0 = Math.max(0, ((u - RADIUS) / CELL) | 0), x1 = Math.min(gw - 1, ((u + RADIUS) / CELL) | 0), y1 = Math.min(gh - 1, ((v + RADIUS) / CELL) | 0);
+      for (let cy = Math.max(0, ((v - RADIUS) / CELL) | 0); cy <= y1; cy++) for (let at = start[cy * gw + x0], end = start[cy * gw + x1 + 1]; at < end; at++) {
+        const fi = list[at];
+        if (cl[fi]) continue;
+        const du = f.x[fi] - u, dv = f.y[fi] - v, d2 = du * du + dv * dv;
+        if (d2 > RADIUS * RADIUS) continue;
+        let hm = Infinity;
+        for (const dd of descs) hm = Math.min(hm, descDist(f.desc, fi * STRIDE, dd.d, dd.off));
+        if (hm < bestHam || (hm === bestHam && d2 < bestD2)) { best = fi; bestHam = hm; bestD2 = d2; }
+      }
       if (best >= 0 && bestHam <= DMAX) {
         const o = { img, feat: best, ok: true };
         tr.obs.push(o);
@@ -353,6 +386,8 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // structured progress alongside log(): { stage, done, total, detail }
   // stages: 'features' | 'matching' | 'focal' | 'register' | 'ba'
   const ev = opts.onEvent || (() => {});
+  const poolSize = typeof Worker === 'undefined' || opts.workers === false ? 0
+    : Math.min(opts.workers || 16, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
 
   // ---- features ----
   // SIFT is the DEFAULT since 2026-08-19: it beat or tied oriented-BRIEF on
@@ -377,10 +412,10 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     log(`features: reused from the first pass (${n} images)`);
   } else {
   log(`detecting features in ${n} images ...`);
-  if (useSift && typeof Worker !== 'undefined' && opts.workers !== false) {
+  if (useSift && poolSize) {
     // SIFT extraction is ~1s/image of pure CPU — run it on a worker pool
     const t0f = performance.now();
-    const nW = Math.min(opts.workers || 8, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
+    const nW = poolSize;
     const workers = Array.from({ length: nW },
       () => new Worker(new URL('./featworker.js', import.meta.url), { type: 'module' }));
     const results = new Array(n);
@@ -433,8 +468,8 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         ? detectSift(images[i].gray, images[i].fw, images[i].fh, opts.siftFeats || 3900,
             opts.siftFirstOctave ?? 0, opts.siftPeak ?? 1)
         : opts.msFeatures
-          ? detectAndDescribeMS(images[i].gray, images[i].fw, images[i].fh, 1500)
-          : detectAndDescribe(images[i].gray, images[i].fw, images[i].fh, 1500);
+          ? detectAndDescribeMS(asFloats(images[i].gray), images[i].fw, images[i].fh, 1500)
+          : detectAndDescribe(asFloats(images[i].gray), images[i].fw, images[i].fh, 1500);
       f.sift = useSift;
       if (f.n > MAXF) throw new Error('too many features per image');
       f.xn = new Float32Array(f.n);
@@ -547,9 +582,21 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // loop pinned so loosely that two 8-16 camera clusters registered ~5 units
   // off (a ghost truck in training). Dense long-range: truck-250 ATE
   // 2.18% -> 0.00% vs COLMAP. GPU matching absorbs the extra pairs.
-  const pairs = buildPairs(n, opts.graph || (useSift ? 'dense' : 'walk'));
-  log(`matching ${pairs.length} image pairs ...`);
+  // opts.graph asks for the old choice by capture order alone; rigs were tuned with it.
   const t0m = performance.now();
+  const onGpu = useSift && typeof navigator !== 'undefined' && navigator.gpu;
+  const matching = (d, t) => ev({ stage: 'matching', done: d, total: t, detail: { usable: 0, pair: null, gpu: true } });
+  let pairs = null;
+  if (onGpu && !opts.graph && !opts.rigs && n > 30) {
+    const all = [];
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) all.push([i, j]);
+    try {
+      pairs = likelyPairs(n, all, await gpuGlance(feats, all, () => {}, opts.gpu && opts.gpu.device));
+      log(`${pairs.length} of ${all.length} image pairs share something at a glance (${((performance.now() - t0m) / 1000).toFixed(1)}s)`);
+    } catch (e) { log(`  no glance (${e.message}) — pairs by capture order`); }
+  }
+  pairs = pairs || buildPairs(n, opts.graph || (useSift ? 'dense' : 'walk'));
+  log(`matching ${pairs.length} image pairs ...`);
   const pairInfo = []; // { i, j, matches: [[fa, fb], ...] }
   const failedRich = []; // many matches but failed the E-gate (rescue candidates)
   let done = 0, filtered = 0;
@@ -562,16 +609,16 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // cost of a SIFT run: ~350s of 484s on train-84; the GPU does the whole
   // graph in ~1s of compute)
   let gpuAll = null;
-  if (useSift && typeof navigator !== 'undefined' && navigator.gpu) {
+  if (onGpu) {
     try {
-      gpuAll = await gpuMatchAll(feats, pairs, 0.8, log, opts.gpu && opts.gpu.device,
-        (d, t) => ev({ stage: 'matching', done: d, total: t, detail: { usable: 0, pair: null, gpu: true } }));
+      gpuAll = await gpuMatchAll(feats, pairs, 0.8, log, opts.gpu && opts.gpu.device, matching);
     } catch (e) {
       log(`  GPU matcher unavailable (${e.message}) — CPU fallback`);
     }
   }
-  // (1) mutual matches per pair + the normalised coordinates the E-check needs
-  const jobs = [];          // { pi, i, j, matches, x1, x2, thresh }
+  // (1) mutual matches per pair, flat: [feature in i, feature in j, ...]. A pair of small arrays
+  // per match filled the page's memory at 250 photos (2026-12-23).
+  const jobs = [];          // indices into pairs
   const rawMatches = new Array(pairs.length);
   for (let pi = 0; pi < pairs.length; pi++) {
     const [i, j] = pairs[pi];
@@ -582,19 +629,21 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         : matchDescriptors(feats[i].desc, feats[i].n, feats[j].desc, feats[j].n);
     diag[i].raw = Math.max(diag[i].raw, m.length / 2); diag[j].raw = Math.max(diag[j].raw, m.length / 2);
     if (m.length / 2 < 25) continue;
-    const matches = [];
-    for (let k = 0; k < m.length; k += 2) matches.push([m[k], m[k + 1]]);
-    const x1 = new Float32Array(matches.length * 2), x2 = new Float32Array(matches.length * 2);
-    for (let k = 0; k < matches.length; k++) {
-      const [fa, fb] = matches[k];
-      x1[2 * k] = (feats[i].x[fa] - K0[i].cx) / K0[i].f; x1[2 * k + 1] = (feats[i].y[fa] - K0[i].cy) / K0[i].f;
-      x2[2 * k] = (feats[j].x[fb] - K0[j].cx) / K0[j].f; x2[2 * k + 1] = (feats[j].y[fb] - K0[j].cy) / K0[j].f;
-    }
-    const favg = (K0[i].f + K0[j].f) / 2;
-    jobs.push({ pi, i, j, matches, x1, x2, thresh: 2.5 / favg });
-    rawMatches[pi] = matches;
+    jobs.push(pi);
+    rawMatches[pi] = m;
     if (!gpuAll && pi % 40 === 39) { await tick(); checkAbort(); }
   }
+  gpuAll = null;
+  // a pair's matches as normalised coordinates at the focals of cams (K0 here)
+  const normalised = (i, j, m, cams) => {
+    const x1 = new Float32Array(m.length), x2 = new Float32Array(m.length), a = cams[i], b = cams[j], ya = a.f * (a.a ?? 1), yb = b.f * (b.a ?? 1);
+    for (let k = 0; k < m.length; k += 2) {
+      x1[k] = (feats[i].x[m[k]] - a.cx) / a.f; x1[k + 1] = (feats[i].y[m[k]] - a.cy) / ya;
+      x2[k] = (feats[j].x[m[k + 1]] - b.cx) / b.f; x2[k + 1] = (feats[j].y[m[k + 1]] - b.cy) / yb;
+    }
+    return { x1, x2, thresh: 2.5 / ((a.f + b.f) / 2) };
+  };
+  const asPoints = (x) => Array.from({ length: x.length / 2 }, (_, k) => [x[2 * k], x[2 * k + 1]]);
 
   // (2) essential-matrix RANSAC per pair — independent work, so a worker pool
   // (src/sfm/pairworker.js) does it in parallel; the main thread only gates.
@@ -602,44 +651,24 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // workers (tests, opts.workers === false) the loop runs inline as before.
   const inliersOf = new Array(pairs.length).fill(null);
   const statsOf = new Array(pairs.length).fill(null);   // opts.pairDebug: RANSAC stats per pair
-  const useWorkers = typeof Worker !== 'undefined' && opts.workers !== false && opts.pairWorkers !== false && jobs.length > 32;
+  const useWorkers = poolSize && opts.pairWorkers !== false && jobs.length > 32;
   if (useWorkers) {
-    const nW = Math.min(opts.workers || 8, Math.max(2, (navigator.hardwareConcurrency || 4) - 2));
-    const workers = Array.from({ length: nW },
-      () => new Worker(new URL('./pairworker.js', import.meta.url), { type: 'module' }));
-    const BATCH = 24;
-    let next = 0, doneJobs = 0;
-    const seedOf = (pi) => 24680 + pi * 7919;
-    await new Promise((resolve, reject) => {
-      const feed = (wk) => {
-        if (next >= jobs.length) return;
-        const slice = jobs.slice(next, next + BATCH);
-        next += slice.length;
-        wk.onmessage = (e) => {
-          for (const r of e.data.out) { inliersOf[r.idx] = r.inliers; if (r.stats) statsOf[r.idx] = r.stats; }
-          doneJobs += e.data.out.length;
-          ev({ stage: 'matching', done: Math.round(pairs.length * doneJobs / jobs.length), total: pairs.length,
-               detail: { usable: 0, pair: null } });
-          if (doneJobs >= jobs.length) resolve();
-          else feed(wk);
-        };
-        wk.onerror = (err) => reject(new Error('pair worker: ' + (err.message || err)));
-        wk.postMessage({ batch: slice.map((jb) => ({ idx: jb.pi, x1: jb.x1, x2: jb.x2, thresh: jb.thresh, seed: seedOf(jb.pi), maxIters: opts.pairIters || 600, debug: !!opts.pairDebug })) });
-      };
-      workers.forEach(feed);
-    });
-    workers.forEach((w) => w.terminate());
+    let doneJobs = 0;
+    await onPairWorkers(jobs, (pi) => ({
+      idx: pi, ...normalised(pairs[pi][0], pairs[pi][1], rawMatches[pi], K0), seed: 24680 + pi * 7919, maxIters: opts.pairIters || 600, debug: !!opts.pairDebug,
+    }), (r) => {
+      inliersOf[r.idx] = r.inliers; if (r.stats) statsOf[r.idx] = r.stats;
+      if (++doneJobs % 24 === 0) ev({ stage: 'matching', done: Math.round(pairs.length * doneJobs / jobs.length), total: pairs.length, detail: { usable: 0, pair: null } });
+    }, poolSize, checkAbort);
   } else {
     for (let q = 0; q < jobs.length; q++) {
-      const jb = jobs[q];
-      const m = jb.matches.length;
-      const x1s = new Array(m), x2s = new Array(m);
-      for (let k = 0; k < m; k++) { x1s[k] = [jb.x1[2 * k], jb.x1[2 * k + 1]]; x2s[k] = [jb.x2[2 * k], jb.x2[2 * k + 1]]; }
-      const res = ransacE(x1s, x2s, jb.thresh, matchRng, opts.pairIters || 600);
-      inliersOf[jb.pi] = res ? Int32Array.from(res.inliers) : null;
+      const pi = jobs[q], { x1, x2, thresh } = normalised(pairs[pi][0], pairs[pi][1], rawMatches[pi], K0);
+      const res = ransacE(asPoints(x1), asPoints(x2), thresh, matchRng, opts.pairIters || 600);
+      inliersOf[pi] = res ? Int32Array.from(res.inliers) : null;
       if (q % 40 === 39) { await tick(); checkAbort(); }
     }
   }
+  const only = (m, inl) => { const out = new Uint16Array(inl.length * 2); inl.forEach((k, q) => { out[2 * q] = m[2 * k]; out[2 * q + 1] = m[2 * k + 1]; }); return out; };
 
   // (3) the gate, in pair order (deterministic bookkeeping)
   for (let pi = 0; pi < pairs.length; pi++) {
@@ -670,22 +699,22 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       const sameRig = opts.rigs && opts.rigs[i] && opts.rigs[j] && opts.rigs[i].id === opts.rigs[j].id;
       const nb = !sameRig && Math.abs(i - j) <= 2;          // neighbours in capture order (logged when rejected)
       if (opts.pairDebug && nb) {   // diagnostics (2026-09-17): is the pair stage deterministic? raw count, E-inliers, a hash of the raw matches
-        let h = 2166136261; for (const [a, b] of matches) { h = Math.imul(h ^ a, 16777619); h = Math.imul(h ^ b, 16777619); }
+        let h = 2166136261; for (const a of matches) h = Math.imul(h ^ a, 16777619);
         // median pixel displacement of the raw matches (a near-zero baseline or a duplicate frame shows here)
-        const fav = (K0[i].f + K0[j].f) / 2, dd = matches.map(([fa, fb]) => Math.hypot(feats[i].x[fa] - feats[j].x[fb], feats[i].y[fa] - feats[j].y[fb])).sort((a, b) => a - b);
+        const fav = (K0[i].f + K0[j].f) / 2, dd = Array.from({ length: matches.length / 2 }, (_, k) => { const fa = matches[2 * k], fb = matches[2 * k + 1]; return Math.hypot(feats[i].x[fa] - feats[j].x[fb], feats[i].y[fa] - feats[j].y[fb]); }).sort((a, b) => a - b);
         const st = statsOf[pi]; const ex = st ? ` bc${st.bestCount} ef${st.estFails}/${st.iters}` : '';
-        pairDbg.push(`${i}-${j}:${matches.length}/${res ? res.inliers.length : 0}/${(h >>> 0).toString(16).slice(0, 6)} d${dd[dd.length >> 1].toFixed(0)}px${ex}`);
+        pairDbg.push(`${i}-${j}:${matches.length / 2}/${res ? res.inliers.length : 0}/${(h >>> 0).toString(16).slice(0, 6)} d${dd[dd.length >> 1].toFixed(0)}px${ex}`);
       }
       const adj = nb && opts.pairMinInliersAdj > 0;
       const absGate = res && res.inliers.length >= (adj ? opts.pairMinInliersAdj : (opts.pairMinInliers ?? Infinity));
-      if (res && res.inliers.length >= (adj ? 15 : 25) && (res.inliers.length >= 0.4 * matches.length || absGate)) {
-        matches = Array.from(res.inliers, (idx) => matches[idx]);
+      if (res && res.inliers.length >= (adj ? 15 : 25) && (res.inliers.length >= 0.2 * matches.length || absGate)) {
+        matches = only(matches, res.inliers);   // 0.4 of the matches: 0.2 of the flat list
         filtered++;
         diag[i].deg++; diag[j].deg++;
         pairInfo.push({ i, j, matches });
       } else {
-        if (nb) adjFails.push(`${i}-${j}: raw ${matches.length}, E-inl ${res ? res.inliers.length : 0}`);
-        if (matches.length >= 60) failedRich.push({ i, j, matches });
+        if (nb) adjFails.push(`${i}-${j}: raw ${matches.length / 2}, E-inl ${res ? res.inliers.length : 0}`);
+        if (matches.length >= 120) failedRich.push({ i, j, matches });
       }
     }
     if (pi % 40 === 39 || pi === pairs.length - 1) {
@@ -693,7 +722,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       ev({ stage: 'matching', done, total: pairs.length, detail: {
         usable: pairInfo.length,
         // a drawable sample of the latest surviving pair (feature indices)
-        pair: lastPair ? { i: lastPair.i, j: lastPair.j, sample: lastPair.matches.slice(0, 70) } : null,
+        pair: lastPair ? { i: lastPair.i, j: lastPair.j, sample: asPoints(lastPair.matches.subarray(0, 140)) } : null,
       } });
       if (done % 200 === 0) log(`  pairs: ${done}/${pairs.length} (${pairInfo.length} usable)`);
       await tick(); checkAbort();
@@ -745,14 +774,12 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       .slice(0, 20);
     let rescued = 0;
     for (const c of cand) {
-      const x1s = c.matches.map(([fa]) => [(feats[c.i].x[fa] - K0[c.i].cx) / K0[c.i].f, (feats[c.i].y[fa] - K0[c.i].cy) / K0[c.i].f]);
-      const x2s = c.matches.map(([, fb]) => [(feats[c.j].x[fb] - K0[c.j].cx) / K0[c.j].f, (feats[c.j].y[fb] - K0[c.j].cy) / K0[c.j].f]);
-      const favg = (K0[c.i].f + K0[c.j].f) / 2;
-      const res = ransacE(x1s, x2s, 2.5 / favg, matchRng, 3000);
-      if (res && res.inliers.length >= 30 && res.inliers.length >= 0.15 * c.matches.length) {
-        pairInfo.push({ i: c.i, j: c.j, matches: res.inliers.map((idx) => c.matches[idx]) });
+      const { x1, x2, thresh } = normalised(c.i, c.j, c.matches, K0), count = c.matches.length / 2;
+      const res = ransacE(asPoints(x1), asPoints(x2), thresh, matchRng, 3000);
+      if (res && res.inliers.length >= 30 && res.inliers.length >= 0.15 * count) {
+        pairInfo.push({ i: c.i, j: c.j, matches: only(c.matches, res.inliers) });
         rescued++;
-        log(`  component rescue: pair ${c.i}-${c.j} accepted (${res.inliers.length}/${c.matches.length} inliers)`);
+        log(`  component rescue: pair ${c.i}-${c.j} accepted (${res.inliers.length}/${count} inliers)`);
       }
     }
     if (rescued) log(`  component rescue: +${rescued} bridging pairs`);
@@ -762,24 +789,22 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // ---- feature tracks (union-find over raw matches) ----
   const uf = new UnionFind(n * MAXF);
   for (const p of pairInfo)
-    for (const [fa, fb] of p.matches)
-      uf.union(p.i * MAXF + fa, p.j * MAXF + fb);
+    for (let k = 0; k < p.matches.length; k += 2)
+      uf.union(p.i * MAXF + p.matches[k], p.j * MAXF + p.matches[k + 1]);
 
-  const groups = new Map();
-  for (const p of pairInfo) {
-    for (const [fa, fb] of p.matches) {
-      for (const id of [p.i * MAXF + fa, p.j * MAXF + fb]) {
-        const root = uf.find(id);
-        if (!groups.has(root)) groups.set(root, new Set());
-        groups.get(root).add(id);
-      }
-    }
+  const groups = new Map(), matched = feats.map((f) => new Uint8Array(f.n));
+  for (const p of pairInfo) for (let k = 0; k < p.matches.length; k += 2) for (const [img, f] of [[p.i, p.matches[k]], [p.j, p.matches[k + 1]]]) {
+    if (matched[img][f]) continue;
+    matched[img][f] = 1;
+    const id = img * MAXF + f, root = uf.find(id);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(id);
   }
   // tracks: keep only unambiguous observations (one feature per image)
   const tracks = [];
   const featTrack = images.map((im, i) => new Int32Array(feats[i].n).fill(-1));
   for (const g of groups.values()) {
-    if (g.size < 2) continue;
+    if (g.length < 2) continue;
     const perImg = new Map();
     for (const id of g) {
       const img = (id / MAXF) | 0;
@@ -811,6 +836,21 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         const k = imgs[a] * 10000 + imgs[b];
         sharedCount.set(k, (sharedCount.get(k) || 0) + 1);
       }
+  }
+
+  /** how the two cameras of every usable pair stand to each other, with these intrinsics */
+  async function relativePoses(K) {
+    const out = pairInfo.map(() => ({ inliers: null, pose: null })), job = (k) => {
+      const { i, j, matches } = pairInfo[k];
+      return { idx: k, ...normalised(i, j, matches, K), seed: 13579 + k * 7919, maxIters: 600, pose: true };
+    };
+    if (poolSize && pairInfo.length > 32) await onPairWorkers(pairInfo.map((_, k) => k), job, (r) => { out[r.idx] = r; }, poolSize, checkAbort);
+    else for (let k = 0; k < pairInfo.length; k++) {
+      const { x1, x2, thresh, seed } = job(k), a = asPoints(x1), b = asPoints(x2), res = ransacE(a, b, thresh, makeRng(seed), 600);
+      if (res) out[k] = { inliers: res.inliers, pose: selectPose(decomposeE(res.U, res.V), a, b, res.inliers) };
+      if (k % 40 === 39) { await tick(); checkAbort(); }
+    }
+    return out;
   }
 
   // =========================================================================
@@ -1140,24 +1180,14 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     // downstream polishes. Opt-in: sfmOpts/opts.globalInit.
     if (useGlobal) {
       const t0g = performance.now();
-      const gPairs = [...sharedCount.entries()]
-        .map(([k, c]) => ({ i: (k / 10000) | 0, j: k % 10000, c }))
-        .filter((p) => p.c >= 20);
-      const rotEdges = [];
-      const posRaw = [];
-      for (const p of gPairs) {
-        const { x1s, x2s } = trackCorrs(p.i, p.j);
-        if (x1s.length < 20) continue;
-        const favg = (K[p.i].f + K[p.j].f) / 2;
-        const res = ransacE(x1s, x2s, 2.5 / favg, rng, 600);
-        if (!res || res.inliers.length < 20 || res.inliers.length < 0.4 * x1s.length) continue;
-        const pose = selectPose(decomposeE(res.U, res.V), x1s, x2s, res.inliers);
-        if (!pose || pose.goodFrac < 0.6) continue;
-        const w = Math.min(4, res.inliers.length / 50);
-        rotEdges.push({ i: p.i, j: p.j, R: pose.R, w });
+      const rotEdges = [], posRaw = [];
+      for (const [k, { inliers, pose }] of (await relativePoses(K)).entries()) {
+        const { i, j, matches } = pairInfo[k];
+        if (!pose || inliers.length < 20 || inliers.length < 0.2 * matches.length || pose.goodFrac < 0.6) continue;   // 0.4 of the matches
+        const w = Math.min(4, inliers.length / 50);
+        rotEdges.push({ i, j, R: pose.R, w });
         // translation direction is meaningless without parallax
-        if (pose.medianAngle > 0.01)
-          posRaw.push({ i: p.i, j: p.j, t: pose.t, w: w * Math.min(1, pose.medianAngle / 0.03) });
+        if (pose.medianAngle > 0.01) posRaw.push({ i, j, t: pose.t, w: w * Math.min(1, pose.medianAngle / 0.03) });
       }
       vlog(`global init: ${rotEdges.length} rotation edges, ${posRaw.length} direction edges`);
       const ra = rotEdges.length >= n - 1 ? rotationAveraging(n, rotEdges, vlog) : null;
@@ -1547,6 +1577,9 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       return null;
     }
 
+    /** per image, how many of its features have a point */
+    const pointsSeen = () => { const c = new Int32Array(n); for (const tr of tracks) if (tr.X) for (const o of tr.obs) c[o.img]++; return c; };
+
     // Registration in passes: failed images get another chance as the
     // reconstruction grows.
     for (let pass = 0; pass < 5; pass++) {
@@ -1566,24 +1599,16 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       let retryRounds = 0;
       while (registered.size + failed.size < n) {
         let bestImg = -1, bestCount = 0;
+        const known = pointsSeen();
         for (let img = 0; img < n; img++) {
-          if (registered.has(img) || failed.has(img)) continue;
-          if (allowed && !allowed.has(img)) continue;
-          let c = 0;
-          const ft = featTrack[img];
-          for (let f = 0; f < feats[img].n; f++) {
-            const tid = ft[f];
-            if (tid >= 0 && tracks[tid].X) c++;
-          }
-          if (c > bestCount) { bestCount = c; bestImg = img; }
+          if (registered.has(img) || failed.has(img) || (allowed && !allowed.has(img))) continue;
+          if (known[img] > bestCount) { bestCount = known[img]; bestImg = img; }
         }
         if (bestImg < 0 || bestCount < 8) {
           let revived = 0;
           if (retryRounds < 3 && failed.size) {
             for (const img of [...failed]) {
-              let c = 0;
-              const ft = featTrack[img];
-              for (let f = 0; f < feats[img].n; f++) { const tid = ft[f]; if (tid >= 0 && tracks[tid].X) c++; }
+              const c = known[img];
               if (c >= 8 && c >= 1.5 * (failedAt.get(img) || 0)) { failed.delete(img); revived++; }
             }
             retryRounds++;
@@ -1704,7 +1729,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
           ? registered.size >= Math.max(lastBA + 6, Math.ceil(lastBA * baRatio))
           : sinceBA >= 6);
         if (withBA && sfmOpts.interimBA !== false && baDue) {
-          interimBA();
+          await interimBA();
           sinceRefine = 0;
           sinceBA = 0;
           lastBA = registered.size;
@@ -1952,11 +1977,11 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         const before = explained;
         const R = m3mul(Q.R, m3t(P.R)), q = m3mulv(R, P.t), t = [Q.t[0] - q[0], Q.t[1] - q[1], Q.t[2] - q[2]];
         const E = m3mul([0, -t[2], t[1], t[2], 0, -t[0], -t[1], t[0], 0], R), lim = 2 * pxScaleOf(images[0]) / K[j].f;
-        for (const [a, b] of matches) {
-          const l = m3mulv(E, [...ray(i, a), 1]), y = ray(j, b);
+        for (let k = 0; k < matches.length; k += 2) {
+          const l = m3mulv(E, [...ray(i, matches[k]), 1]), y = ray(j, matches[k + 1]);
           if (Math.abs(l[0] * y[0] + l[1] * y[1] + l[2]) < lim * Math.hypot(l[0], l[1])) explained++;
         }
-        if (explained - before < 0.5 * matches.length) against++;
+        if (explained - before < 0.25 * matches.length) against++;   // half of them
       }
     }
 

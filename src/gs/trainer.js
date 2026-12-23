@@ -294,26 +294,21 @@ export class GSTrainer {
       throw new Error(`training targets (${(total * 4 / 1e6).toFixed(0)}MB) exceed the device ` +
         `binding limit (${(limit / 1e6).toFixed(0)}MB) — reduce image count or resolution`);
     }
-    const targetData = new Uint32Array(total);
+    // straight from each frame into the buffer: a second copy of the whole set was the most memory a run ever took
+    this.bufTarget = d.createBuffer({ size: Math.max(16, total * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: 'targets' });
     let nEmpty = 0, nPartial = 0, nInvalid = 0;
     for (const meta of this.camMeta) {
-      const im = images[meta.imgIdx];
-      const rgb = im.rgb, alpha = im.alpha;
-      const np = meta.w * meta.h;
+      const { rgba, alpha } = images[meta.imgIdx], np = meta.w * meta.h, px = new Uint32Array(np);
+      new Uint8Array(px.buffer).set(rgba);
       for (let p = 0; p < np; p++) {
-        const r = rgb[p * 3];
-        if (r < 0) { targetData[meta.offset + p] = 0; nInvalid++; continue; } // invalid sentinel
+        if (rgba[p * 4 + 3] === 0) { px[p] = 0; nInvalid++; continue; }
+        if (!alpha) continue;
         // subject alpha in the top byte; 1 is the floor so 0 stays "invalid"
-        let a = 255;
-        if (alpha) {
-          a = Math.max(1, alpha[p]);
-          if (a <= 64) nEmpty++; else if (a < 191) nPartial++;
-        }
-        targetData[meta.offset + p] = (a << 24)
-          | (Math.min(255, Math.round(rgb[p * 3 + 2] * 255)) << 16)
-          | (Math.min(255, Math.round(rgb[p * 3 + 1] * 255)) << 8)
-          | Math.min(255, Math.round(r * 255));
+        const a = Math.max(1, alpha[p]);
+        if (a <= 64) nEmpty++; else if (a < 191) nPartial++;
+        px[p] = (px[p] & 0xffffff) | (a << 24);
       }
+      d.queue.writeBuffer(this.bufTarget, meta.offset * 4, px);
     }
     if (nEmpty || nPartial || nInvalid) {
       console.log(`[trainer] targets: ${((total - nEmpty - nPartial - nInvalid) / total * 100).toFixed(1)}% subject, `
@@ -358,8 +353,6 @@ export class GSTrainer {
     this.bufTileCursor = buf(this.maxTiles * 4, B.STORAGE | B.COPY_SRC, 'tileCursor');
     this.bufEntries = buf(this.entriesCap * 2 * 4, B.STORAGE | B.COPY_SRC, 'entries');
     this.bufOut = buf(maxPix * ssq * 4 * 4, B.STORAGE | B.COPY_SRC, 'outImg');
-    this.bufTarget = buf(Math.max(16, total * 4), B.STORAGE | B.COPY_DST, 'targets');
-    d.queue.writeBuffer(this.bufTarget, 0, targetData);
     this.bufStats = buf(16, B.STORAGE | B.COPY_DST | B.COPY_SRC, 'stats');
     d.queue.writeBuffer(this.bufStats, 0, new Uint32Array(4));
     this.bufStatsRead = buf(16, B.COPY_DST | B.MAP_READ, 'statsRead');

@@ -52,8 +52,8 @@ export function undistortFrames(frames, recon) {
   for (const im of frames) {
     const f = recon.fFeat * (im.tw / im.fw);
     const cx = im.tw / 2, cy = im.th / 2;
-    const src = im.rgb;
-    const dst = new Float32Array(src.length);
+    const src = im.rgba;
+    const dst = new Uint8ClampedArray(src.length);   // 0 in the fourth channel: no picture there
     for (let y = 0; y < im.th; y++) {
       for (let x = 0; x < im.tw; x++) {
         const xp = (x + 0.5 - cx) / f, yp = (y + 0.5 - cy) / f;
@@ -61,20 +61,19 @@ export function undistortFrames(frames, recon) {
         const D = 1 + k1 * r2 + k2 * r2 * r2;
         const rx = f * xp * D + cx - 0.5;
         const ry = f * yp * D + cy - 0.5;
-        const o = (y * im.tw + x) * 3;
-        if (rx < 0 || ry < 0 || rx > im.tw - 1.001 || ry > im.th - 1.001) {
-          dst[o] = -1; dst[o + 1] = -1; dst[o + 2] = -1;
-          continue;
-        }
+        const o = (y * im.tw + x) * 4;
+        if (!(rx >= 0 && ry >= 0 && rx <= im.tw - 1.001 && ry <= im.th - 1.001)) continue;
         const x0 = rx | 0, y0 = ry | 0;
         const fx = rx - x0, fy = ry - y0;
-        const i00 = (y0 * im.tw + x0) * 3, i01 = i00 + 3;
-        const i10 = i00 + im.tw * 3, i11 = i10 + 3;
+        const i00 = (y0 * im.tw + x0) * 4, i01 = i00 + 4;
+        const i10 = i00 + im.tw * 4, i11 = i10 + 4;
+        if (!(src[i00 + 3] && src[i01 + 3] && src[i10 + 3] && src[i11 + 3])) continue;
         for (let c = 0; c < 3; c++) {
           dst[o + c] =
             src[i00 + c] * (1 - fx) * (1 - fy) + src[i01 + c] * fx * (1 - fy) +
             src[i10 + c] * (1 - fx) * fy + src[i11 + c] * fx * fy;
         }
+        dst[o + 3] = 255;
       }
     }
     if (im.alpha) {
@@ -91,7 +90,7 @@ export function undistortFrames(frames, recon) {
       }
       im.alpha = adst;
     }
-    im.rgb = dst;
+    im.rgba = dst;
   }
   return true;
 }
@@ -508,9 +507,8 @@ export class Session {
     const maxH = Math.max(this.opts.maxViewH ?? 1440, ...cams.map((c) => c.h));
     this._setupTrainer(cams, this.frames, maxW, maxH, this.model.radius);
     if (this.opts.lowMem) {
-      // targets now live on the GPU (packed RGBA8); the float32 CPU copies
-      // are 3x that size and nothing reads them after setup
-      for (const f of this.frames) { f.rgb = null; f.sampleColor = () => [0.5, 0.5, 0.5]; }
+      // targets now live on the GPU; nothing reads the CPU copies after setup
+      for (const f of this.frames) { f.rgba = null; f.sampleColor = () => [0.5, 0.5, 0.5]; }
     }
 
     this._applyTrainingSplit(extra);
