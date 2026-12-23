@@ -40,7 +40,7 @@ const grabs = new Map();          // frame id -> its full picture, on its way
 let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much of it is covered
 const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, done = false;
-let making = 0, trainFrom = 0.3;  // while the first splat is made or improved: how far it is, 0..1 · where in that the training begins
+let making = 0, trainFrom = 0.5;  // while the first splat is made or improved: how far it is, 0..1 · where in that the training begins
 let path = null, flown = 0;       // the camera on the walk's own path (flight.js) · when it last moved, 0: it stands
 let review = null;                // turned by hand: { R, pivot, up, yaw, pitch, dist }
 let preview = null;               // the first splat (preview.js), while it is up
@@ -321,9 +321,11 @@ async function finish() {
   progress('Loading the photos', 0.2);
   try {   // the first splat, from the scan's own cameras and points
     preview = await startPreview($('first'), { photos: use.map((q) => ({ blob: q.blob, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
+      onStep: (step, share) => progress(step, 0.2 + 0.3 * share),
       onDone: made,
       onLost: () => { preview = null; if (making) made(); else look(); },
     });
+    toStart(preview.cams);
     look();
   } catch (e) {   // no WebGPU, no memory: the points stay
     console.error('preview', e);
@@ -333,9 +335,9 @@ async function finish() {
 }
 
 /** the view stands where the walk began until there is something to fly through */
-function toStart() {
-  path = flight(cloud.poses);
-  pose = path ? path.step(0) : cloud.poses[0];
+function toStart(cams = cloud.poses) {
+  path = flight(cams);
+  pose = path ? path.step(0) : cams[0];
 }
 
 /** the view from a pose, to be turned about the middle of what it sees */

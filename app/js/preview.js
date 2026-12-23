@@ -1,16 +1,16 @@
 // preview.js — the splat to look at right after a live scan (live.js), before
 // anyone decides to have it made properly.
 //
-// Nothing is solved here: the scan's own cameras and points are taken as they are,
-// and the trainer runs for a short while on small pictures. It is drawn from the
+// The scan's own cameras are where a quick solve on small pictures starts from: a few
+// seconds, and what the preview gains most from (3 dB on a long walk, more than twice the
+// steps). Then the trainer runs for a short while on the same pictures. It is drawn from the
 // first step on, but seldom: drawing takes the time from the training. It stops half way,
 // where the scene is all there; the other half (1 dB, finer detail) is made when asked for.
-import { createSession, undistortFrames } from '../../src/index.js';
+import { createSession, solveTierOpts, undistortFrames } from '../../src/index.js';
+import { camCentre } from './viewport.js';
 
-const POINTS = 30000;   // of the scan's, three splats each: more add nothing
-// The shape is learned from pictures of half the size, in quicker steps, and only the last
-// steps see the full ones: a third less time on a slow GPU, and no worse. Fewer steps smear it.
-const HALF_UNTIL = 0.8;
+const POINTS = 15000;   // of the scan's and the solve's, three splats each: more cost time and add little
+const HALF_UNTIL = 600;   // steps on pictures of half the size, which are quicker, before the full ones
 const FIRST = 1400;   // steps before it stops: from 1500 on splats are moved and added, and need steps to settle
 
 // The trainer's buffers for the view are made once, for the whole screen either way up:
@@ -26,42 +26,62 @@ export function fit(canvas) {
 
 /** photos: [{ blob, R, t }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
  *  cameras' focal length and lens distortion are given in. Draws into `canvas` (WebGPU).
- *  Resolves when there is something to see; onDone after either half. */
-export async function startPreview(canvas, { photos, points, frame }, { iters = 3000, onDone = () => {}, onLost = () => {} } = {}) {
+ *  Resolves when there is something to see; onStep(what, share) until then, onDone after
+ *  either half. */
+export async function startPreview(canvas, { photos, points, frame }, { iters = 3000, onStep = () => {}, onDone = () => {}, onLost = () => {} } = {}) {
   const long = Math.max(frame.w, frame.h);
-  if (points.length > POINTS) points = Array.from({ length: POINTS }, (_, i) => points[Math.floor(i * points.length / POINTS)]);
   const session = createSession({
-    maxIters: FIRST, holdout: -1, refineEvery: 500, initTarget: 60000, lowMem: true,
+    maxIters: FIRST, holdout: -1, refineEvery: 500, initTarget: 2 * POINTS, lowMem: true,
     gpuChunkMs: 100, fenceRing: 2, viewEvery: 1000,   // the page stays quick, the view may turn
     maxViewW: screenW + 32, maxViewH: screenH + 32,   // and a tile or two, for another shape of the same size
     frames: { trainMaxDim: long, featMaxDim: long },
-    trainer: { maxIters: iters, shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.05, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25 },
+    trainer: { maxIters: iters, shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.05, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25, posLrScale: 2, sizeLrScale: 4, turnLrScale: 5 },
   });
   session.on('log', (m) => console.log('[preview]', m));
+  session.on('stage', ({ stage, done, total }) => {
+    if (stage === 'features') onStep('Comparing the photos', 0.5 * done / total);
+    if (stage === 'register') onStep('Placing the photos', 0.6);
+  });
   session.on('event', (e) => { if (e.kind === 'train-complete') onDone(); if (e.kind === 'device-lost') onLost(); });
+  let cams, f;
   try {
-    const frames = await session.load(photos.map((p, i) => ({ source: p.blob, name: `p${i}` })));
+    const files = photos.map((p, i) => ({ source: p.blob, name: `p${i}` })), of = (im) => photos[+im.name.slice(1)];
+    let frames = await session.load(files), recon = null;
     const s = frames[0].fw / frame.w;
-    const recon = session.useReconstruction({
-      k1: frame.k1, k2: frame.k2, points,
-      cams: frames.map((im, i) => ({ ...photos[+im.name.slice(1)], blob: undefined, imgIdx: i, f: frame.f * s, cx: im.fw / 2, cy: im.fh / 2 })),
-    });
-    undistortFrames(frames, recon);
+    try {
+      for (const im of frames) im.pose = { R: of(im).R, t: of(im).t };
+      recon = await session.solve({ ...solveTierOpts('quick'), workers: 4, uiYield: true, focalPx: frame.f * s, pairRelax: false });
+      if (recon.cams.length < 0.8 * frames.length) throw new Error(`${recon.cams.length} of ${frames.length} photos placed`);
+      const solved = recon.cams.map((c) => ({ from: of(frames[c.imgIdx]), to: c }));
+      recon.points = thin([...along(thin(points), solved), ...recon.points]);
+    } catch (e) {   // too little to compare: the scan's own cameras
+      console.warn('[preview] not solved', e);
+      frames = await session.load(files);
+      recon = session.useReconstruction({
+        k1: frame.k1, k2: frame.k2, points: thin(points),
+        cams: frames.map((im, i) => ({ R: of(im).R, t: of(im).t, imgIdx: i, f: frame.f * s, cx: im.fw / 2, cy: im.fh / 2 })),
+      });
+      undistortFrames(frames, recon);
+    }
+    f = recon.cams[0].f / s;
+    cams = [...recon.cams].sort((a, b) => +frames[a.imgIdx].name.slice(1) - +frames[b.imgIdx].name.slice(1)).map(({ R, t }) => ({ R, t }));
     // each photograph twice: half the size at the even places, full size at the odd ones
     frames.push(...frames.splice(0).flatMap((im) => [half(im), im]));
     recon.cams = recon.cams.flatMap((c) => [{ ...c, imgIdx: 2 * c.imgIdx }, { ...c, imgIdx: 2 * c.imgIdx + 1 }]);
     await session.seed();
     const { trainer } = session, { excluded: blurred } = trainer;
-    trainer.excluded = { has: (i) => blurred.has(i) || (i % 2 === 1) === (trainer.iter < HALF_UNTIL * iters) };
+    trainer.excluded = { has: (i) => blurred.has(i) || (i % 2 === 1) === (trainer.iter < HALF_UNTIL) };
   } catch (e) { session.dispose(); throw e; }
   session.view.attach(canvas);
   session.start();
   let improved = false;
   return {
+    /** where the photographs were taken, in their order: the preview's world is not quite the scan's */
+    cams,
     /** pose { R, t }: the frame fills the canvas like object-fit: cover */
     look({ R, t }) {
       const { width: w, height: h } = canvas;
-      session.view.setCamera({ R, t, f: frame.f * Math.max(w / frame.w, h / frame.h), cx: w / 2, cy: h / 2, w, h });
+      session.view.setCamera({ R, t, f: f * Math.max(w / frame.w, h / frame.h), cx: w / 2, cy: h / 2, w, h });
     },
     /** how much of the half under way is done, 0..1 */
     trained: () => Math.min(1, improved ? (session.trainer.iter - FIRST) / (iters - FIRST) : session.trainer.iter / FIRST),
@@ -72,6 +92,24 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     hold: (on) => session.hold(on),
     stop() { session.dispose(); },
   };
+}
+
+const thin = (points) => (points.length <= POINTS ? points : Array.from({ length: POINTS }, (_, i) => points[Math.floor(i * points.length / POINTS)]));
+
+/** the scan's points, each moved like the nearest photograph that has it near its middle */
+function along(points, cams) {
+  const walk = (side) => cams.slice(1).reduce((sum, c, i) => sum + Math.hypot(...camCentre(c[side]).map((v, k) => v - camCentre(cams[i][side])[k])), 0);
+  const scale = walk('to') / walk('from');
+  return points.flatMap(({ X, rgb }) => {
+    let best = null, least = Infinity;
+    for (const { from: { R, t }, to } of cams) {
+      const [x, y, z] = [0, 1, 2].map((k) => R[3 * k] * X[0] + R[3 * k + 1] * X[1] + R[3 * k + 2] * X[2] + t[k]);
+      if (z > 0 && z < least && Math.hypot(x, y) < 0.6 * z) { least = z; best = { p: [x, y, z], to }; }
+    }
+    if (!best) return [];
+    const { R, t } = best.to, p = best.p.map((v, k) => v * scale - t[k]);
+    return [{ X: [0, 1, 2].map((k) => R[k] * p[0] + R[3 + k] * p[1] + R[6 + k] * p[2]), rgb }];
+  });
 }
 
 /** a frame at half the size; a pixel without a picture (-1, the lens correction's border) stays one */

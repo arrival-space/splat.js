@@ -713,6 +713,10 @@ export class GSTrainer {
     lrs[6] = lrs[7] = lrs[8] = lrs[9] = 1e-3;       // quaternion
     lrs[10] = lrs[11] = lrs[12] = this.v2 ? 2e-3 : 1.5e-2; // DC color
     lrs[13] = this.v2 ? 1e-2 : 2.5e-2;              // opacity logit
+    // opts.sizeLrScale, opts.turnLrScale: the same for a run of a thousand steps, where the
+    // sizes and the turns do not get to where they are going (the live scan's preview)
+    for (let k = 3; k < 6; k++) lrs[k] *= this.opts.sizeLrScale ?? 1;
+    for (let k = 6; k < 10; k++) lrs[k] *= this.opts.turnLrScale ?? 1;
     this.baseLrs = lrs;
     this.adamData.set(lrs, 0);
     this.adamData.set([
