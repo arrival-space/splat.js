@@ -9,6 +9,7 @@
 //   "in":  { files, space, returnTo } — the app's. Kept until the run is done
 //          or given up, so a reload mid-run is still the app's run. No files: a
 //          phone sent to the live scan (live.html?embed=1) to take them.
+//          Files a phone scanned for the app come with `scan`, { exif, pose } of each.
 //   "out": { file, space } — the .sog for that Space, put before going back
 //          to returnTo; the app places it there.
 // The app does the upload with its own login: nothing here signs in.

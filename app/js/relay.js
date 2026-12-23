@@ -7,20 +7,24 @@
 //
 // A message is what is known of it (JSON) and a blob: { hello } when the phone opens the
 // scan, then { scan, i, of, name, exif, pose } with each photograph.
+//
+// The arrival.space app loads this file too (client_git react-ui vid2-splat/phone-scan.tsx),
+// for the QR code in its own window.
 import { API_BASE } from './arrival.js';
+import { qrSvg } from './qr.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const b64 = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 
-export const newSecret = () => b64(crypto.getRandomValues(new Uint8Array(16)));
+const newSecret = () => b64(crypto.getRandomValues(new Uint8Array(16)));
 
 /** the secret as the two use it: the key, and the address they meet at */
-async function meeting(secret, me) {
+async function meeting(secret, me, api) {
   const raw = Uint8Array.from(atob(secret.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   const code = [...new Uint8Array(await crypto.subtle.digest('SHA-256', raw)).slice(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
   return {
     key: await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']),
-    url: `${API_BASE}/scan/relay/${code}?me=${me}`,
+    url: `${api}/scan/relay/${code}?me=${me}`,
   };
 }
 
@@ -31,7 +35,7 @@ export async function phoneSide(secret) {
   const [of, was] = (localStorage.getItem('splatjs_relay') || '').split(' ');
   const me = of === secret ? was : newSecret();
   localStorage.setItem('splatjs_relay', `${secret} ${me}`);
-  const { key, url } = await meeting(secret, me);
+  const { key, url } = await meeting(secret, me, API_BASE);
   return async (about, blob = new Blob()) => {
     const head = new TextEncoder().encode(JSON.stringify(about));
     const plain = await new Blob([new Uint32Array([head.length]), head, blob]).arrayBuffer();
@@ -48,8 +52,8 @@ export async function phoneSide(secret) {
 /** The computer's side: open() tells whether the server is there; receive() hands every
  *  message to take(about, blob) until that returns true, the last one. false: the code
  *  expired before a phone read it. */
-export async function computerSide(secret, signal) {
-  const { key, url } = await meeting(secret, newSecret());
+async function computerSide(secret, api, signal) {
+  const { key, url } = await meeting(secret, newSecret(), api);
   const ask = (more) => fetch(url + more, { signal });
   return {
     open: () => ask('&wait=0').then((r) => r.ok, () => false),
@@ -78,4 +82,31 @@ export async function computerSide(secret, signal) {
       return true;
     },
   };
+}
+
+/** The whole of it on the computer: a QR code of `page` (live.html), a new one when nobody
+ *  reads it for ten minutes, and the photographs of the phone that does, as the last
+ *  capture has them: [{ name, blob, exif, pose }]. null: closed (signal), or no server.
+ *  onCode(svg, there): there is false when it is only the page, with no way back here. */
+export async function scanFromPhone({ page, api = API_BASE, signal, onCode, onPhone, onPhoto }) {
+  const files = [];
+  let scan = 0, have = 0;
+  const take = ({ hello, scan: which, i, of, ...about }, blob) => {
+    if (hello) { onPhone(); return false; }
+    if (which !== scan) { scan = which; files.length = have = 0; }
+    if (!files[i]) have++;
+    files[i] = { ...about, blob };
+    onPhoto(have, of);
+    return have === of;
+  };
+  for (;;) {
+    const secret = newSecret(), to = new URL(page);
+    if (api.includes('-dev')) to.searchParams.set('api', 'dev');
+    const side = await computerSide(secret, api, signal), there = await side.open();
+    if (signal.aborted) return null;
+    if (there) to.hash = secret;
+    onCode(qrSvg(to.href), there);
+    if (!there) return null;
+    if (await side.receive(take)) return signal.aborted ? null : files;
+  }
 }

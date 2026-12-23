@@ -14,8 +14,7 @@ import { recordCaptureVideo, cameraSupported } from './camera.js';
 import { saveLastCapture, loadLastCapture } from './store.js';
 import { zipStore } from './zip.js';
 import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, API_BASE } from './arrival.js';
-import { qrSvg } from './qr.js';
-import { newSecret, computerSide } from './relay.js';
+import { scanFromPhone } from './relay.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
 import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
@@ -656,8 +655,8 @@ function boot() {
 }
 
 /** Capture on a computer: a phone walks better, and its scan is one QR code away. The code
- *  is made here (qr.js); nobody else is told the address. It carries a secret with which
- *  the phone can send its photographs back here (relay.js), for the solve on this computer. */
+ *  is made here (qr.js); nobody else is told the address. The phone can send its photographs
+ *  back here (relay.js), for the solve on this computer. */
 async function phoneOrHere() {
   const c = document.createElement('div'), closed = new AbortController();
   c.className = 'upcard capcard';
@@ -673,38 +672,23 @@ async function phoneOrHere() {
   c.querySelector('.card-x').addEventListener('click', close);
   c.querySelector('#cap-here').addEventListener('click', () => { close(); recordHere(); });
 
-  const files = [];
-  let scan = 0, have = 0;
-  const take = (about, blob) => {
-    if (about.hello) {
+  const files = await scanFromPhone({
+    page: new URL('live.html', location.href), signal: closed.signal,
+    onCode(svg, there) {
+      $('cap-code').innerHTML = svg;
+      $('cap-say').textContent = 'Point the phone\'s camera at the code. The place builds up as points while you walk, and the phone takes the photos by itself. The splat is made on the phone'
+        + (there ? ', or here: then the photos come over encrypted, through our server, which cannot read them and keeps nothing.' : '.');
+    },
+    onPhone() {
       $('cap-title').textContent = 'Your phone is connected';
       $('cap-code').hidden = $('cap-here').hidden = true;
       $('cap-say').textContent = 'Scan the place with it. After Done, press Solve on the computer there. Keep this page open.';
-      return false;
-    }
-    if (about.scan !== scan) { scan = about.scan; files.length = have = 0; }
-    if (!files[about.i]) have++;
-    files[about.i] = { name: about.name, blob, exif: about.exif, pose: about.pose };
-    $('cap-say').textContent = `Receiving the photos: ${have} of ${about.of}`;
-    return have === about.of;
-  };
-  for (let done = false; !done;) {   // a code nobody reads for ten minutes gives way to a new one
-    const secret = newSecret(), page = new URL('live.html', location.href);
-    if (API_BASE.includes('-dev')) page.search = 'api=dev';
-    const side = await computerSide(secret, closed.signal), there = await side.open();
-    if (closed.signal.aborted) return;
-    if (there) page.hash = secret;
-    $('cap-code').innerHTML = qrSvg(page.href);
-    $('cap-say').textContent = 'Point the phone\'s camera at the code. The place builds up as points while you walk, and the phone takes the photos by itself. The splat is made on the phone'
-      + (there ? ', or here: then the photos come over encrypted, through our server, which cannot read them and keeps nothing.' : '.');
-    if (!there) return;
-    done = await side.receive(take);
-  }
-  if (closed.signal.aborted) return;
+    },
+    onPhoto(have, of) { $('cap-say').textContent = `Receiving the photos: ${have} of ${of}`; },
+  });
+  if (!files) return;
   c.remove();
-  const rec = { kind: 'video', created: Date.now(), files };
-  persistCapture(rec);
-  openScan(rec);
+  openScan({ kind: 'video', created: Date.now(), files });
 }
 
 async function recordHere() {
@@ -721,7 +705,8 @@ async function recordHere() {
 
 /** ?embed=1: the app's files go in as if dropped here — a video to its
  *  frame picking, photos to Start training. With &capture=1 a live scan took the
- *  pictures for it (live.html?embed=1). Without a run (opened by hand,
+ *  pictures for it (live.html?embed=1); given.scan is what a scan knows of each of the
+ *  files, when a phone sent them to the app. Without a run (opened by hand,
  *  or the run already handed back) this is the plain front page. */
 async function startEmbed() {
   const given = EMBED === 'page' ? await askPage() : await readHandoff().catch(() => null);
@@ -729,8 +714,10 @@ async function startEmbed() {
   S.embed = given;
   document.documentElement.classList.add('embed');
   $('start').hidden = true;
+  const { files, scan } = given;
   if (new URLSearchParams(location.search).has('capture')) openScan();
-  else useOwnPhotos(given.files);
+  else if (scan) openScan({ kind: 'video', created: Date.now(), files: files.map((f, i) => ({ name: f.name, blob: f, ...scan[i] })) });
+  else useOwnPhotos(files);
 }
 
 /** ?capture=1: a live scan (live.js) has just stored its photographs and wants the
@@ -740,7 +727,9 @@ function startCapture() {
   openScan();
 }
 
+/** a live scan's photographs into the solve: rec, or the ones this device stored last */
 async function openScan(rec) {
+  if (rec) persistCapture(rec);
   const set = await openCaptureSet(rec);
   if (!set) { location.replace('index.html'); return; }
   open(set, true);
@@ -3351,8 +3340,8 @@ function renderControls() {
       try {
         const blob = await getSogBlob();
         // named for what was filmed: the app's file, not this set's generic "Your video"
-        const [filmed] = S.embed.files;
-        const name = filmed ? filmed.name.replace(/\.[^.]*$/, '') : 'Scan';
+        const { files: [filmed], scan } = S.embed;
+        const name = filmed && !scan ? filmed.name.replace(/\.[^.]*$/, '') : 'Scan';
         await returnSplat(S.embed, new File([blob], `${name}.sog`));
       } catch (e) {
         console.error(e);

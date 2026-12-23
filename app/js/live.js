@@ -16,6 +16,7 @@ import { phoneSide } from './relay.js';
 const EDGE = 480;                 // the tracker's frame, long edge
 const ENOUGH = 12;                // photographs for a splat, at least (as for a video in app.js)
 const EMBED = new URLSearchParams(location.search).has('embed');   // the scan is for a Space of the app's (handoff.js)
+const APP = new URLSearchParams(location.search).has('app');       // the QR code was the app's: the photographs go into it
 const $ = (id) => document.getElementById(id);
 const view = $('view');
 
@@ -335,22 +336,26 @@ async function keepPhotos() {
 
 // ---- the computer whose QR code brought the phone here ----
 
+const TO_COMPUTER = APP ? 'Send to the computer' : 'Solve on the computer';
+
 async function connect(secret) {
   try {
     const send = await phoneSide(secret);
     await send({ hello: true });
     computer = send;
-    $('where').textContent = 'Or on your computer, which is connected: then the photos go there encrypted, through our server, which cannot read them and keeps nothing.';
+    $('where').textContent = APP ? 'Then send the photos to your computer, which is connected and makes the real splat. They go encrypted.'
+      : 'The real splat is then made from the photos right here on the phone, and nothing is uploaded. Or on your computer, which is connected: then they go there encrypted, through our server, which cannot read them and keeps nothing.';
     if (kept) offerComputer();
   } catch (e) {
-    $('where').textContent = `Nothing is uploaded. Your computer is not connected (${e.message}): to solve there, scan a new code on it.`;
+    $('where').textContent = `The real splat is then made from the photos right here on the phone, and nothing is uploaded. Your computer is not connected (${e.message}): to solve there, scan a new code on it.`;
   }
 }
 
 function offerComputer() {
   $('splat').textContent = 'Solve here';
   $('splat').classList.remove('btn-accent');
-  $('topc').textContent = 'Solve on the computer';
+  $('splat').hidden = APP;
+  $('topc').textContent = TO_COMPUTER;
   $('topc').hidden = false;
 }
 
@@ -366,8 +371,8 @@ async function toComputer() {
     go.textContent = 'The computer has it';
   } catch (e) {
     $('err2').textContent = `Not sent: ${e.message}. The photos are kept here.`;
-    go.textContent = 'Solve on the computer';
-    go.disabled = false;
+    go.textContent = TO_COMPUTER;
+    go.disabled = $('splat').hidden = false;
   }
   $('splat').disabled = false;
 }
