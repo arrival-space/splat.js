@@ -8,7 +8,9 @@ about ±0.1 dB.
 
 **Live** since 08:02Z: 4175e67 (video upload starts from the tracker's positions, guided
 scan on the phone). Checked on live: phone walk 76/76, phone upload 140/140, desktop
-upload 208.
+upload 208. And since 10:39Z b1398b9: the fixes below and the scan by QR code. Same checks: 80/80,
+140/140, 208/208, all 94 files as built. The relay for solving on the computer is on api-dev only,
+so on live the QR code opens the scan and the phone makes the splat.
 
 **Camping from scratch**, eval8, 30k, 1.05 M splats, seeds 1 / 2: 25.71 / 25.79 dB before,
 **27.37 / 27.40 dB** now (09-05: 27.15; started from the tracker 27.37 / 27.54). Solve 3.5-4.4
