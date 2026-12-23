@@ -208,7 +208,7 @@ function look() {
   $('making').hidden = !making;
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
   $('camera').hidden = done && (!preview || !!making);
-  $('fly').hidden = !done || (making && !preview) || !path || !!flown;
+  $('fly').hidden = !done || !!making || !path || !!flown;
   $('photos').textContent = `${photos.length} photos${done && preview && !cameraOn ? '' : ` · ${Math.round(100 * share)} % done`}`;
   $('camera').textContent = done ? (cameraOn ? 'Preview' : 'Points') : cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
@@ -275,7 +275,8 @@ function fly() {
 /** nothing more is coming: the splat, or without one the points, to look at */
 function made() {
   making = 0;
-  if (path && !review && !flown) fly();
+  if (preview) preview.at = null;   // drawn once more, now that it is done
+  if (path && !review) fly();
   else look();
 }
 
@@ -314,7 +315,7 @@ async function finish() {
       onDone: made,
       onLost: () => { preview = null; if (making) made(); else look(); },
     });
-    if (path) fly(); else look();
+    look();
   } catch (e) {   // no WebGPU, no memory: the points stay
     console.error('preview', e);
     $('err2').textContent = `No preview here: ${e && e.message}`;

@@ -101,6 +101,7 @@ export function undistortFrames(frames, recon) {
  * @property {GPUDevice} [device]        host-owned WebGPU device to share
  * @property {number} [maxIters=60000]   auto-stop; trainer schedules scale to it
  * @property {number} [itersPerFrame=15] training batch per animation frame
+ * @property {number} [viewEvery=500]  ms between drawings of a view that stands, while training
  * @property {number} [initTarget=60000] initial Gaussian count (grows during training)
  * @property {number|'auto'|null} [holdout='auto']  frame excluded from training
  *   and scored as the novel-view metric; 'auto' picks a sharp mid-sequence frame
@@ -1163,7 +1164,7 @@ class SessionView {
     // fewer on slow devices: ~25 iterations between refreshes)
     const ips = this.s._itersAtStats && this.s._lastStats
       ? Math.max(1, this.s._lastIps || 100) : 100;
-    const interval = Math.max(500, 25000 / ips);
+    const interval = Math.max(this.s.opts.viewEvery ?? 500, 25000 / ips);
     if (training && performance.now() - (this._lastAuto || 0) > interval) {
       this.renderNow();
     }

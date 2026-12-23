@@ -3,23 +3,25 @@
 //
 // Nothing is solved here: the scan's own cameras and points are taken as they are,
 // and the trainer runs for a short while on small pictures. It is drawn from the
-// first step on, so it sharpens while the camera flies.
+// first step on, but seldom: drawing takes the time from the training.
 import { createSession, undistortFrames } from '../../src/index.js';
 
-// A third of the time of 480 px and 120k splats on a slow GPU, only the finest texture is softer.
-// Fewer steps instead smear it.
-const EDGE = 240, POINTS = 13000, SPLATS = 40000;   // the pictures' long edge · the scan's points used · splats to begin with
+const POINTS = 30000;   // of the scan's, three splats each: more add nothing
+// The shape is learned from pictures of half the size, in quicker steps, and only the last
+// steps see the full ones: a third less time on a slow GPU, and no worse. Fewer steps smear it.
+const HALF_UNTIL = 0.8;
 
 /** photos: [{ blob, R, t }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
  *  cameras' focal length and lens distortion are given in. Draws into `canvas` (WebGPU).
  *  Resolves when there is something to see. */
 export async function startPreview(canvas, { photos, points, frame }, { iters = 3000, onDone = () => {}, onLost = () => {} } = {}) {
+  const long = Math.max(frame.w, frame.h);
   if (points.length > POINTS) points = Array.from({ length: POINTS }, (_, i) => points[Math.floor(i * points.length / POINTS)]);
   const session = createSession({
-    maxIters: iters, holdout: -1, refineEvery: 500, initTarget: SPLATS, lowMem: true,
-    gpuChunkMs: 100, fenceRing: 2,   // the camera flies meanwhile
+    maxIters: iters, holdout: -1, refineEvery: 500, initTarget: 60000, lowMem: true,
+    gpuChunkMs: 100, fenceRing: 2, viewEvery: 1000,   // the page stays quick, the view may turn
     maxViewW: canvas.width, maxViewH: canvas.height,
-    frames: { trainMaxDim: EDGE, featMaxDim: EDGE },
+    frames: { trainMaxDim: long, featMaxDim: long },
     trainer: { shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.05, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25 },
   });
   session.on('log', (m) => console.log('[preview]', m));
@@ -32,7 +34,12 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
       cams: frames.map((im, i) => ({ ...photos[+im.name.slice(1)], blob: undefined, imgIdx: i, f: frame.f * s, cx: im.fw / 2, cy: im.fh / 2 })),
     });
     undistortFrames(frames, recon);
+    // each photograph twice: half the size at the even places, full size at the odd ones
+    frames.push(...frames.splice(0).flatMap((im) => [half(im), im]));
+    recon.cams = recon.cams.flatMap((c) => [{ ...c, imgIdx: 2 * c.imgIdx }, { ...c, imgIdx: 2 * c.imgIdx + 1 }]);
     await session.seed();
+    const { trainer } = session, { excluded: blurred } = trainer;
+    trainer.excluded = { has: (i) => blurred.has(i) || (i % 2 === 1) === (trainer.iter < HALF_UNTIL * iters) };
   } catch (e) { session.dispose(); throw e; }
   session.view.attach(canvas);
   session.start();
@@ -48,4 +55,15 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     hold: (on) => session.hold(on),
     stop() { session.dispose(); },
   };
+}
+
+/** a frame at half the size; a pixel without a picture (-1, the lens correction's border) stays one */
+function half(im) {
+  const w = im.tw >> 1, h = im.th >> 1, rgb = new Float32Array(w * h * 3);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) {
+    const at = 3 * (2 * y * im.tw + 2 * x) + c, below = at + 3 * im.tw;
+    const four = [im.rgb[at], im.rgb[at + 3], im.rgb[below], im.rgb[below + 3]];
+    rgb[3 * (y * w + x) + c] = Math.min(...four) < 0 ? -1 : (four[0] + four[1] + four[2] + four[3]) / 4;
+  }
+  return { ...im, tw: w, th: h, rgb };
 }
