@@ -40,7 +40,7 @@ const grabs = new Map();          // frame id -> its full picture, on its way
 let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much of it is covered
 const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, done = false;
-let making = 0;                   // after Done, until the first splat is trained: how far it is, 0..1
+let making = 0, trainFrom = 0.3;  // while the first splat is made or improved: how far it is, 0..1 · where in that the training begins
 let path = null, flown = 0;       // the camera on the walk's own path (flight.js) · when it last moved, 0: it stands
 let review = null;                // turned by hand: { R, pivot, up, yaw, pitch, dist }
 let preview = null;               // the first splat (preview.js), while it is up
@@ -209,6 +209,7 @@ function look() {
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
   $('camera').hidden = done && (!preview || !!making);
   $('fly').hidden = !done || !!making || !path || !!flown;
+  $('improve').hidden = !preview || !!making || cameraOn || preview.improved();
   $('photos').textContent = `${photos.length} photos${done && preview && !cameraOn ? '' : ` · ${Math.round(100 * share)} % done`}`;
   $('camera').textContent = done ? (cameraOn ? 'Preview' : 'Points') : cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
@@ -238,7 +239,7 @@ function numbers() {
 function paint(now) {
   requestAnimationFrame(paint);
   if (!frame) return;
-  if (making && preview) progress('Getting sharper', 0.3 + 0.7 * preview.trained());
+  if (making && preview) progress('Getting sharper', trainFrom + (1 - trainFrom) * preview.trained());
   if (flown) { pose = path.step(Math.min(0.1, (now - flown) / 1000)); flown = now; }
   const p = review ? orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist) : pose;
   if (preview && !cameraOn) {   // drawn when the view moves; while it is trained it refreshes itself
@@ -278,6 +279,15 @@ function made() {
   if (preview) preview.at = null;   // drawn once more, now that it is done
   if (path && !review) fly();
   else look();
+}
+
+/** the preview trained on, seen from where the view is now */
+function improve() {
+  flown = 0;
+  trainFrom = 0.01;
+  progress('Getting sharper', trainFrom);
+  preview.improve();
+  look();
 }
 
 async function finish() {
@@ -476,6 +486,7 @@ $('go').addEventListener('click', async () => {
 });
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('fly').addEventListener('click', fly);
+$('improve').addEventListener('click', improve);
 $('again').addEventListener('click', () => workers.track.postMessage({ type: 'restart' }));
 $('stop').addEventListener('click', finish);
 $('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
