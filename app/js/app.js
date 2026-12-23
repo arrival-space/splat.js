@@ -98,10 +98,11 @@ const MCMC_ON = sessionStorage.getItem('splatjs_mcmc') === '1';
 const ITERS_OVERRIDE = parseInt(sessionStorage.getItem('splatjs_iters'), 10) || 0;
 // solver switches (2026-09-17, branch-vs-main A/B on Tom's orbit): ?sfmsubabove=N (focal search subsample
 // above N images; default 48 again since 09-17d, the branch's 120 is the experiment), ?finaltrials=N (final passes from the top
-// focal candidates, default 2), ?pairrelax=0 (no retry) / ?pairrelax=gap (the gap rule on) — the branch's three extra passes are opt-in
+// focal candidates, default 1), ?secondlook=0 (no second solve with all rotations at once), ?pairrelax=0 (no retry) / ?pairrelax=gap (the gap rule on) — the branch's three extra passes are opt-in
 const SFM_BISECT = (() => { const q = new URLSearchParams(location.search); const o = {};
   if (+q.get('sfmsubabove') > 0) o.searchSubsetAbove = +q.get('sfmsubabove');
-  if (+q.get('finaltrials') > 0) o.finalTrials = +q.get('finaltrials');   // final passes from the top focal candidates, keep the lowest BA rms (default 2 up to 120 images; 1 = single pass)
+  if (+q.get('finaltrials') > 0) o.finalTrials = +q.get('finaltrials');   // final passes from the top focal candidates, the one that explains the most matches stays (default 1, up to 120 images)
+  if (q.get('secondlook') === '0') o.secondLook = false;
   if (+q.get('inittrialsupto') > 0) o.initTrialsUpTo = +q.get('inittrialsupto');   // init-pair trials on the final pass up to N images (default 60)
   if (q.get('pairdebug') === '1') o.pairDebug = true;          // per-neighbour-pair RANSAC probe (plain route; the avatar route reads it too)
   if (q.get('pairrelax') === '0') o.pairRelax = false;         // no retry at all

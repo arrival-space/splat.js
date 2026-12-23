@@ -4,6 +4,67 @@ What we tried, what it did, what it cost. Newest first. PSNR numbers are
 held-out (eval8) unless noted; "noise band" on repeated truck 40k runs is
 about ±0.1 dB.
 
+## 2026-12-23 (the solve from scratch: why camping bent, a cup on a white table, and three fixes)
+
+**Live** since 08:02Z: 4175e67 (video upload starts from the tracker's positions, guided
+scan on the phone). Checked on live: phone walk 76/76, phone upload 140/140, desktop
+upload 208.
+
+**Camping from scratch**, eval8, 30k, 1.05 M splats, seeds 1 / 2: 25.71 / 25.79 dB before,
+**27.37 / 27.40 dB** now (09-05: 27.15; started from the tracker 27.37 / 27.54). Solve 3.5-4.4
+min, was 3.9.
+
+**It was not one commit.** 39f929f and b806846 come out straight, caf10bb (other random numbers
+in the pair check) 3.1 deg off over the last fifth, 1f8a7f7 0.2, acab64b 1.4, 4175e67 1.2; and one
+version gives 0.3-3.5 deg from five starting focals. The walk has a weak link at 97|98 (fast
+blurred turn). Placed photo by photo, everything behind it can come in turned as one block; the
+filters then drop the matches that disagree, and the rms (0.50-0.53 px) does not tell bent
+from straight. Of 8283 matches across the link the straight path explains 7068, the bent one 2485.
+
+**Tried, does not find back out of the bend** (camping, started bent): dropped matches let in again
+at 96 / 48 / 24 / 12 px, torn tracks re-triangulated, the adjustment alone on all original
+matches with huber 1.5-6 px, far points for diverging rays, points settled after every camera
+step, more points in the interim adjustments, a looser parallax limit (0.0005-0.002 rad, worse).
+
+**What went in** (`src/sfm/sfm.js`):
+
+- *Second look.* The finished solve counts how many original pair matches its cameras explain
+  (2 px off the line) and how many photo pairs contradict them (less than half explained). Above
+  1 % of the pairs it is solved again from its own focal and aspect with all rotations at once
+  (the old `globalInit`, which needs the focal: 9 % off gave 5 deg), and the one that explains
+  more stays. Contradicting pairs: camping bent 34-61 of ~1200, straight 0-2. Up to 120 photos.
+  Final trials are ranked by the same count, no longer by rms, default 1 instead of 2.
+- *Pairs checked with the right focal.* The check assumed 1.2x the long side; most scenes here
+  are 0.46-0.75x and lost good neighbours to the 40 % gate. Now the known focal, or the pairs are
+  checked again after the focal search. Rigs keep the old guess (not measured).
+- *Faint photos.* Fewer than one feature per 700 px: a second pass at a quarter of the contrast
+  threshold, now also with the upsampled octave.
+- The pixel aspect from the adjustment is used everywhere (triangulation, registration,
+  filters, track extension), rms 0.60 -> 0.50 px on camping. Alone it does not cure the bend.
+
+| scene | before | now |
+|---|---|---|
+| camping (113) | bent, up to 3.3 deg | 0.4-0.8 deg at most, three starting focals |
+| truck, every 3rd (84) | front and back swapped, 179 deg | 0.04 deg median, 0.12 max |
+| truck (251) | 0.03 deg, 0.07 % | 0.04 deg, 0.08 % |
+| train, every 3rd (101) | 0.07 deg, 0.14 % | 0.06 deg, 0.08 % |
+| Tom's orbit (65) | wrong (the lower rms won), 142 deg | 0.07 deg, 0.21 % |
+| Lisa, every 2nd (95) | 39 placed | 81 placed |
+| statue (34) | 27 placed | 31 placed |
+| playroom, every 2nd (113) | 107 placed | 105 placed |
+| synthetic, garden, bicycle | all placed | all placed |
+
+Playroom is the one that lost: two photos fewer. No reference for Lisa, statue, playroom,
+garden, bicycle, so only the count is known there.
+
+**The cup scan** (space 42485456_2223, 49 phone photos of a cup on a white table, solved on the PC
+from the phone's positions). Published: 45 placed, a 22 deg jump between photos 36 and 37 where OpenCV
+on the photos measures 8; 37-41 sit 15-17 deg off, 45-47 by 4-6. The phone's tracker had
+jumped there: started from good positions the old solver keeps them. It could not notice, the
+photos had 165-300 features and nothing joined 36 and 37. Now 49 of 49, 6 deg at the link, the same path
+from the phone's wrong positions, from good ones and from none. Not looked at yet: why the
+tracker jumped, and a splat trained on it.
+
 ## 2026-12-22 (live capture: the first phone walk, and the screen that shows it building up)
 
 **The first phone recording** (iPhone, Safari 26.6, 1080x1920 at 30 fps, a

@@ -50,7 +50,7 @@ function cholSolve(L, g, n) {
  *   fixedCams: number,                    // optional: hold the first N cameras (default 1)
  *   points: [[x,y,z], ...],               // modified in place
  *   obs:    [{ci, pi, u, v}],             // pixel measurements
- *   f, cx, cy                             // shared intrinsics; f refined
+ *   f, cx, cy, aspect                     // shared intrinsics; f refined, aspect (fy / f, default 1) with refineAspect
  * }
  * opts: { maxIters, huberPx, refineDistortion, refineF, refineAspect, log }
  * returns { fScale, f, k1, k2, aspect, rmsBefore, rmsAfter, iters }
@@ -161,7 +161,7 @@ export async function bundleAdjust(problem, opts = {}) {
   const camBase = (ci) => baseOfCam[ci];
 
   let f = problem.f;
-  let k1 = 0, k2 = 0, aspect = 1;
+  let k1 = 0, k2 = 0, aspect = problem.aspect ?? 1;
 
   const ptObs = Array.from({ length: np }, () => []);
   for (let o = 0; o < K; o++) ptObs[obs[o].pi].push(o);

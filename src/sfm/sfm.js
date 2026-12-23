@@ -300,7 +300,7 @@ function extendTracks(feats, tracks, poses, K, regList, k1, k2, im0, vlog) {
       const r2 = x*x + y*y;
       const D = 1 + k1*r2 + k2*r2*r2;
       const u = K[img].f * x * D + K[img].cx;
-      const v = K[img].f * y * D + K[img].cy;
+      const v = K[img].f * K[img].a * y * D + K[img].cy;
       if (!(u > MARGIN && u < w - MARGIN && v > MARGIN && v < h - MARGIN)) continue;
       const f = feats[img], g = grid.get(img), cl = claimed.get(img);
       const cu = (u / CELL) | 0, cv = (v / CELL) | 0;
@@ -454,7 +454,10 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // frames starve registration (playroom: 150/225 -> 209/225). ONLY the
   // starved images: fine-scale features on rich images once flooded the
   // contrast-sorted cap and warped truck to 8.5% ATE (note above).
-  if (useSift && (opts.siftFirstOctave ?? 0) >= 0) {
+  // Already upsampled: the same images get a quarter of the contrast threshold instead
+  // (2026-12-23: a cup on a white table, 165-300 features a photo, 36 of 49 placed -> 49).
+  const upsampled = (opts.siftFirstOctave ?? 0) < 0, rescuePeak = opts.siftPeak ?? (upsampled ? 0.25 : 1);
+  if (useSift && !(upsampled && opts.siftPeak != null)) {
     // density, not an absolute count: fewer than one keypoint per ~700
     // feature-scale pixels marks a starved image. An absolute threshold
     // dragged camping's small video frames into the rescue and the
@@ -465,7 +468,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       if (feats[i].n * 700 < images[i].fw * images[i].fh) starved.push(i);
     }
     if (starved.length) {
-      log(`  ${starved.length} feature-poor images (density) — second pass at first octave -1`);
+      log(`  ${starved.length} feature-poor images (density) — second pass at ${upsampled ? `${rescuePeak}x the contrast threshold` : 'first octave -1'}`);
       const t0r = performance.now();
       const adopt = (data) => {
         const f = data;
@@ -496,8 +499,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
             wk.onerror = (err) => reject(new Error('feature worker: ' + (err.message || err)));
             wk.postMessage({
               id, gray: images[id].gray, w: images[id].fw, h: images[id].fh,
-              maxFeats: opts.siftFeats || 3900, firstOctave: -1,
-              peakScale: opts.siftPeak ?? 1,
+              maxFeats: opts.siftFeats || 3900, firstOctave: -1, peakScale: rescuePeak,
             });
           };
           workers.forEach(feed);
@@ -506,7 +508,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       } else {
         for (const id of starved) {
           const f = detectSift(images[id].gray, images[id].fw, images[id].fh,
-            opts.siftFeats || 3900, -1, opts.siftPeak ?? 1);
+            opts.siftFeats || 3900, -1, rescuePeak);
           f.id = id;
           adopt(f);
           await tick(); checkAbort();
@@ -528,8 +530,14 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // wide-baseline pairs); when E is unreliable (low-parallax video pairs) the
   // raw matches are kept so tracks stay connected.
   const matchRng = makeRng(24680);
+  // The focal the pairs are checked with: the known one, else a guess the focal search corrects
+  // (below). A wide lens checked at 1.2x loses good neighbours to the 40 % gate: truck every
+  // third photo came out with front and back swapped, at 0.58x it is 0.04 deg off (2026-12-23).
+  // Rigs keep the guess (their pairs were tuned with it; not measured).
+  const dim0 = Math.max(images[0].fw, images[0].fh), PAIR_FOCAL = 1.2;
+  const pairFocal = opts.pairFocal ?? ((!opts.rigs && (opts.focalPx || opts.focalPrior)) || PAIR_FOCAL * dim0) / dim0;
   const K0 = images.map((im) => ({
-    f: 1.2 * Math.max(im.fw, im.fh), cx: im.fw / 2, cy: im.fh / 2,
+    f: pairFocal * Math.max(im.fw, im.fh), cx: im.fw / 2, cy: im.fh / 2,
   }));
   // With SIFT the wide 'orbit' graph is safe everywhere (the walk-window
   // limit was a BRIEF pathology: repeated-texture mismatches at wide
@@ -812,12 +820,14 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // allowed: an optional Set of image indices — the focal search registers a
   // subsample (every k-th photo, <= 48) since it only ranks focals; the final
   // pass registers everything
+  // straight: { aspect } of a finished solve at this focal - all rotations at once instead of
+  // photo by photo (see secondLook)
   let startFrom = opts.startPoses || null;
-  async function runGeometry(fScale, verbose, withBA = false, initSkip = 0, allowed = null) {
+  async function runGeometry(fScale, verbose, withBA = false, initSkip = 0, allowed = null, straight = null) {
     const vlog = verbose ? log : () => {};
     const rng = makeRng(1234567);
     const K = images.map((im) => ({
-      f: fScale * 1.2 * Math.max(im.fw, im.fh),
+      f: fScale * 1.2 * Math.max(im.fw, im.fh), a: straight ? straight.aspect : 1,   // a: the pixel aspect, fy = f · a
       cx: im.fw / 2,
       cy: im.fh / 2,
     }));
@@ -833,7 +843,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       else { f.x.set(f.x0); f.y.set(f.y0); }
       for (let k = 0; k < f.n; k++) {
         f.xn[k] = (f.x[k] - K[i].cx) / K[i].f;
-        f.yn[k] = (f.y[k] - K[i].cy) / K[i].f;
+        f.yn[k] = (f.y[k] - K[i].cy) / (K[i].f * K[i].a);
       }
     }
     // reset track state — including the observations a previous final pass ADDED (extendTracks
@@ -887,7 +897,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     }
 
     const sfmOpts = opts;
-    const useGlobal = !!opts.globalInit;
+    const useGlobal = !!opts.globalInit || !!straight;
 
     // camera rigs (360 panos sliced into cubemap faces): opts.rigs[i] =
     // { id, R } with R the fixed rig->face rotation. All faces of a rig
@@ -1359,7 +1369,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         const f = feats[i];
         for (let k = 0; k < f.n; k++) {
           f.xn[k] = (f.x[k] - K[i].cx) / K[i].f;
-          f.yn[k] = (f.y[k] - K[i].cy) / K[i].f;
+          f.yn[k] = (f.y[k] - K[i].cy) / (K[i].f * K[i].a);
         }
       }
     }
@@ -1406,7 +1416,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       const baRig = rigOf ? regList.map((img) => rigOf[img] ? { id: rigOf[img].id, Rf: rigOf[img].R } : null) : null;
       const res = await bundleAdjust(
         { cams: baCams, points: baPoints, obs: baObs, camRig: baRig,
-          f: K[regList[0]].f, cx: K[regList[0]].cx, cy: K[regList[0]].cy },
+          f: K[regList[0]].f, aspect: K[regList[0]].a, cx: K[regList[0]].cx, cy: K[regList[0]].cy },
         { maxIters: o.maxIters ?? 30, huberPx: 1.5 * pxScaleOf(images[0]),
           // lockIntrinsics (2026-09-06, the rig default via session.solve): sliced cubemap
           // faces know f, k1 = k2 = 0 and a square pixel EXACTLY by construction — refining
@@ -1424,8 +1434,8 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
            `f x${res.fScale.toFixed(4)}, k1 ${res.k1.toFixed(4)}, k2 ${res.k2.toFixed(4)}` +
            (res.aspect !== 1 ? `, aspect ${res.aspect.toFixed(4)}` : ''));
       regList.forEach((img, i) => { poses[img] = { R: baCams[i].R, t: baCams[i].t }; });
-      if (Math.abs(res.fScale - 1) > 1e-9) {
-        for (let i = 0; i < n; i++) K[i].f *= res.fScale;
+      if (Math.abs(res.fScale - 1) > 1e-9 || res.aspect !== K[0].a) {
+        for (let i = 0; i < n; i++) { K[i].f *= res.fScale; K[i].a = res.aspect; }
         refreshNorm();
       }
       baTracks.forEach((tr, j) => { tr.X = baPoints[j]; });
@@ -1453,7 +1463,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
             const r2 = x*x + y*y;
             const D = 1 + k1v*r2 + k2v*r2*r2;
             const du = feats[o.img].x[o.feat] - (K[o.img].f*x*D + K[o.img].cx);
-            const dv = feats[o.img].y[o.feat] - (K[o.img].f*y*D + K[o.img].cy);
+            const dv = feats[o.img].y[o.feat] - (K[o.img].f*K[o.img].a*y*D + K[o.img].cy);
             e = Math.hypot(du, dv);
           }
           items.push({ o, e });
@@ -1920,10 +1930,35 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         R: poses[img].R, t: poses[img].t,
         f: K[img].f, cx: K[img].cx, cy: K[img].cy,
         // non-square pixels (refineAspect): fy = f · aspect, consumed by the trainer's per-axis focal
-        ...(baResult && baResult.aspect && baResult.aspect !== 1 ? { fy: K[img].f * baResult.aspect } : {}),
+        ...(K[img].a !== 1 ? { fy: K[img].f * K[img].a } : {}),
       });
     }
     cams.sort((a, b) => a.imgIdx - b.imgIdx);
+
+    // The matches between photos as they were before any solve, and how many of them these
+    // cameras explain (2 px off the line at most). A solve that bends at a weak link has a rms as
+    // low as a straight one - its filters dropped what disagreed - but it explains fewer.
+    let explained = 0, against = 0;   // against: pairs of placed photos with less than half explained
+    if (withBA) {
+      const k1 = baResult ? baResult.k1 : 0, k2 = baResult ? baResult.k2 : 0, ray = (i, a) => {
+        const f = feats[i], x = ((f.x0 || f.x)[a] - K[i].cx) / K[i].f, y = ((f.y0 || f.y)[a] - K[i].cy) / (K[i].f * K[i].a);
+        let u = x, v = y;
+        for (let it = 0; it < 4; it++) { const r2 = u * u + v * v, D = 1 + k1 * r2 + k2 * r2 * r2; u = x / D; v = y / D; }
+        return [u, v];
+      };
+      for (const { i, j, matches } of pairInfo) {
+        const P = poses[i], Q = poses[j];
+        if (!P || !Q) continue;
+        const before = explained;
+        const R = m3mul(Q.R, m3t(P.R)), q = m3mulv(R, P.t), t = [Q.t[0] - q[0], Q.t[1] - q[1], Q.t[2] - q[2]];
+        const E = m3mul([0, -t[2], t[1], t[2], 0, -t[0], -t[1], t[0], 0], R), lim = 2 * pxScaleOf(images[0]) / K[j].f;
+        for (const [a, b] of matches) {
+          const l = m3mulv(E, [...ray(i, a), 1]), y = ray(j, b);
+          if (Math.abs(l[0] * y[0] + l[1] * y[1] + l[2]) < lim * Math.hypot(l[0], l[1])) explained++;
+        }
+        if (explained - before < 0.5 * matches.length) against++;
+      }
+    }
 
     // internals hook for dev tooling / UI beats (feature marks, match lines)
     if (opts.debug) opts.debug({ feats, tracks, poses, K, registered, corrsFor, thN });
@@ -1932,9 +1967,10 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       cams, points, medErr, fScale,
       k1: baResult ? baResult.k1 : 0,
       k2: baResult ? baResult.k2 : 0,
-      aspect: baResult ? (baResult.aspect ?? 1) : 1,
+      aspect: K[0].a,
       fFeat: K[0].f,
       rmsBA: baResult ? baResult.rmsAfter : null,
+      explained, against,
       rigStats: rigOf ? rigStats : undefined,
     };
   }
@@ -1986,13 +2022,35 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     return runGeometry(scale, true, true, bestK);
   };
 
+  // The second look (2026-12-23): photo by photo, one weak link (a fast blurred turn) can rotate
+  // everything behind it, the filters then drop the matches that disagree, and no later
+  // adjustment finds back. So the finished solve is asked again from its own focal and aspect
+  // with all rotations worked out at once, and the one that explains more matches stays. Only
+  // when more than 1 % of the photo pairs contradict the cameras (camping bent 44 of 1195, the cup
+  // 45 of 413; straight ones 0-2, truck every third photo 20 of 516). One that
+  // started from given poses is asked again without them: a phone's tracker can have jumped
+  // (the cup: 15 deg).
+  const secondLook = async (first) => {
+    if (!first || opts.rigs || opts.globalInit || opts.secondLook === false || n > (opts.secondLookUpTo ?? 120)) return first;
+    log(`  ${first.explained} matches explained, ${first.against} of ${pairInfo.length} pairs contradict the cameras`);
+    if (first.against <= 0.01 * pairInfo.length) return first;
+    checkAbort();
+    const t0s = performance.now();
+    const scale = first.fFeat / (1.2 * Math.max(images[0].fw, images[0].fh)), given = startFrom;
+    startFrom = null;
+    const again = given ? await scratchRun(scale) : await runGeometry(scale, true, true, 0, null, { aspect: first.aspect });
+    const keep = again && again.explained > first.explained;
+    log(`second look: ${again ? `${again.cams.length}/${n} cams, ${again.explained} matches explained` : 'no solve'}, ${again ? again.against : '-'} against, first ${first.cams.length}/${n} and ${first.explained} in ${((performance.now() - t0s) / 1000).toFixed(1)}s — ${keep ? 'keeping it' : 'keeping the first'}`);
+    return keep ? again : first;
+  };
+
   // known focal (sliced cubemap faces know f exactly; EXIF one day): skip
   // the search — it also only sweeps photo-like FOVs (0.78-1.56x maxDim),
   // which a 100-degree face (0.42x) sits far outside of.
   if (opts.focalPx) {
     const knownScale = opts.focalPx / (1.2 * Math.max(images[0].fw, images[0].fh));
     log(`focal known: ${opts.focalPx.toFixed(1)}px (${(knownScale * 1.2).toFixed(2)}x maxDim) — search skipped`);
-    const final = await finalRun(knownScale);
+    const final = await secondLook(await finalRun(knownScale));
     if (!final) throw new Error('known-focal reconstruction failed — need more parallax/overlap');
     log(`SfM done: ${final.cams.length}/${n} cameras registered, ${final.points.length} points, ` +
         (final.rmsBA != null ? `BA rms ${final.rmsBA.toFixed(2)}px` : `median reproj ${final.medErr.toFixed(2)}px`));
@@ -2013,8 +2071,9 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     const priorScale = opts.focalPrior / (1.2 * Math.max(images[0].fw, images[0].fh));
     const t0p = performance.now();
     log(`focal prior from EXIF: ${opts.focalPrior.toFixed(1)}px (${(priorScale * 1.2).toFixed(2)}x maxDim) — trying it before the search`);
-    const final = await finalRun(priorScale);
+    let final = await finalRun(priorScale);
     if (final && final.cams.length >= 0.6 * n && final.points.length >= 50) {
+      final = await secondLook(final);
       log(`  prior accepted: ${final.cams.length}/${n} cameras in ${((performance.now() - t0p) / 1000).toFixed(1)}s (search skipped)`);
       log(`SfM done: ${final.cams.length}/${n} cameras registered, ${final.points.length} points, ` +
           (final.rmsBA != null ? `BA rms ${final.rmsBA.toFixed(2)}px` : `median reproj ${final.medErr.toFixed(2)}px`));
@@ -2132,6 +2191,13 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     }
   }
 
+  // The pairs were checked with another focal than the one found: check them again and search
+  // once more on the better matches.
+  if (!opts.pairFocal && !opts.rigs && Math.abs(best.fScale * 1.2 / pairFocal - 1) > 0.1) {
+    log(`focal ${(best.fScale * 1.2).toFixed(2)}x maxDim, the pairs were checked at ${pairFocal.toFixed(2)}x — checking them again`);
+    return runSfMOnce(images, log, sampleColor, { ...opts, pairFocal: best.fScale * 1.2, focalPrior: 0, _feats: feats });
+  }
+
   // re-run the winner verbosely (with bundle adjustment) to produce the
   // final reconstruction
   log(`focal search winner: ${(best.fScale * 1.2).toFixed(2)}x maxDim — rerunning with BA ...`);
@@ -2145,33 +2211,26 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // scene radius 22 instead of 5.8). When the bracket moved, the grid's own
   // winner gets the same full solve and the one that registers more frames
   // stays (a tie goes to the lower BA rms).
-  // Final trials (2026-09-17e). The grid ranks its focal candidates by the cheap pass's pixel
-  // median, and among near-ties that ranking flips on the pixels (Chrome's decoder put 0.96x
-  // first, Firefox's 0.69x; both BA to f 445 px) — but the final registration seeded from each
-  // lands in a DIFFERENT optimum: 0.88 px rms and 0.5 % off the reference from one, 0.58 px and
-  // 0.2 % from the other. The full-BA rms tells them apart where the cheap median cannot. So the
-  // final pass runs from the top candidates (the bracket winner, the grid winner when the
-  // bracket moved, the grid's runner-up) and keeps the one that registers the most cameras,
-  // then the lowest BA rms. This subsumes the earlier bracket re-check (`focalVerify`). Sets
-  // above 120 images run a single final pass (a final pass with BA is the expensive step).
-  // opts.finalTrials (?finaltrials=N): the number of candidates; 1 = a single pass.
+  // Final trials (2026-09-17e): the full solve from more than one of the focal candidates;
+  // the one that explains the most matches stays. Default 1 since 2026-12-23: the second look
+  // below takes the runner-up's place. opts.finalTrials (?finaltrials=N) asks for more.
   {
-    const trialsN = n <= 120 ? (opts.finalTrials ?? 2) : 1;
+    const trialsN = n <= 120 ? (opts.finalTrials ?? 1) : 1;
     const ranked = eligible.slice().sort((a, b) => a.medErr - b.medErr);
     const order = [best, ...(gridWinner && gridWinner !== best ? [gridWinner] : []), ...ranked];
     const tried = new Set([best.fScale]); const scales = [best.fScale];
     for (const r of order) { if (scales.length >= Math.max(trialsN, gridWinner !== best ? 2 : 1)) break; if (!tried.has(r.fScale)) { tried.add(r.fScale); scales.push(r.fScale); } }
-    const rms = (r) => (r && r.rmsBA != null ? r.rmsBA : r ? r.medErr : Infinity);
     for (const sc of scales.slice(1)) {
       const t0v = performance.now();
       let alt = null;
       try { alt = await finalRun(sc); } catch (e) { log(`final trial ${(sc * 1.2).toFixed(2)}x: failed (${e.message || e})`); }
       if (!alt) continue;
-      const keepAlt = alt.cams.length > final.cams.length || (alt.cams.length === final.cams.length && rms(alt) < rms(final));
-      log(`final trial ${(sc * 1.2).toFixed(2)}x: ${alt.cams.length}/${n} cams, rms ${rms(alt).toFixed(2)}px against ${final.cams.length}/${n} at ${rms(final).toFixed(2)}px in ${((performance.now() - t0v) / 1000).toFixed(1)}s — ${keepAlt ? 'keeping it' : 'keeping the first'}`);
+      const keepAlt = alt.explained > final.explained;
+      log(`final trial ${(sc * 1.2).toFixed(2)}x: ${alt.cams.length}/${n} cams, ${alt.explained} matches explained against ${final.cams.length}/${n} and ${final.explained} in ${((performance.now() - t0v) / 1000).toFixed(1)}s — ${keepAlt ? 'keeping it' : 'keeping the first'}`);
       if (keepAlt) final = alt;
     }
   }
+  final = await secondLook(final);
 
   log(`SfM done: ${final.cams.length}/${n} cameras registered, ${final.points.length} points, ` +
       (final.rmsBA != null ? `BA rms ${final.rmsBA.toFixed(2)}px` : `median reproj ${final.medErr.toFixed(2)}px`));
