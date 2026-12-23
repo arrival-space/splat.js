@@ -20,24 +20,30 @@ import { zipStore } from './zip.js';
 
 const API = `${API_BASE}/api/v1`;
 
-/** Publish the current run as a shared arrival space.
- *  Returns { spaceId, spaceUrl, link }. */
+/** Publish the current run as a shared arrival space, or with `update` (a space
+ *  id) as the new splat of a scene shared before: its link, date, visits and
+ *  privacy stay. Returns { spaceId, spaceUrl, link }. */
 export async function shareCreation(S, sogBlob, {
   title, privacy = 'Link Only', includePhotos = false, informFollowers = false, thumbBlob = null,
   popup = null, onStatus = () => {}, onProgress = () => {}, recon: reconOverride = null,
-  stats: statsOverride = null, device = null,
+  stats: statsOverride = null, device = null, update = null,
 } = {}) {
   const token = await getToken(onStatus, popup);
   const slug = (title || 'splat').toLowerCase().replace(/\W+/g, '_');
 
   try {
-    // 1) the walkable space, with the SOG as its model
+    // 1) the walkable space, with the SOG as its model. A scene shared before
+    //    keeps showing its old splat until everything new is uploaded
+    const was = update && await sharedBefore(update, token);
     const { resourceKey, fileUrl: sogUrl } = await uploadFile(sogBlob, `${slug}.sog`, { token, onStatus, onProgress });
-    onStatus('Creating the space …');
-    const space = await api('/user/create-space', token, {
-      space_data: { title: title || 'Splat.js scene', description: 'Trained in the browser with Splat.js', resource_key: resourceKey },
-    });
-    const spaceUrl = space.data.space_url;
+    let spaceUrl = `https://arrival.space/${update}`;
+    if (!was) {
+      onStatus('Creating the space …');
+      const space = await api('/user/create-space', token, {
+        space_data: { title: title || 'Splat.js scene', description: 'Trained in the browser with Splat.js', resource_key: resourceKey },
+      });
+      spaceUrl = space.data.space_url;
+    }
     const spaceId = String(spaceUrl).split('/').pop();
 
     // 2) the recon (tour, compare, stats) — plus the photographs when the
@@ -98,7 +104,14 @@ export async function shareCreation(S, sogBlob, {
 
     // 4) stamp the space: description + the splatjs block the public
     //    endpoints resolve
-    onStatus('Publishing …');
+    onStatus(was ? 'Replacing the splat …' : 'Publishing …');
+    // created anew under its old id: a streaming version or a collision mesh
+    // made from the old splat goes with it, where it stands in the space stays
+    if (was) {
+      await api(`/spaces/${spaceId}/entities`, token, {
+        resource_key: resourceKey, entity_id: was.modelId, entity_data: was.place,
+      });
+    }
     // a stored run shares WITHOUT a live session — off the wall there is no
     // S.session to read the cycle count from, and S itself is empty
     const st = statsOverride || {
@@ -110,10 +123,14 @@ export async function shareCreation(S, sogBlob, {
     };
     const dB = st.psnrTest ? st.psnrTest.psnr : st.psnrTrain;
     await api(`/spaces/${spaceId}`, token, {
-      description: `${title} — ${Number(st.splats || 0).toLocaleString('en-US')} splats trained in the browser by Splat.js` +
-        (dB ? ` · ${dB.toFixed(1)} dB` : ''),
-      privacy,
+      ...(was ? { title } : { privacy }),
+      // a description somebody wrote stays
+      ...(was && !was.description.includes(TRAINED) ? {} : {
+        description: `${title} — ${Number(st.splats || 0).toLocaleString('en-US')} ${TRAINED}` +
+          (dB ? ` · ${dB.toFixed(1)} dB` : ''),
+      }),
       splatjs: {
+        ...(was && was.splatjs),
         version: 1,
         sogUrl,
         reconUrl: rz.fileUrl,
@@ -136,7 +153,7 @@ export async function shareCreation(S, sogBlob, {
     try {
       onStatus('Building the intro flight …');
       const { attachIntroCam } = await import('./introcam.js');
-      const intro = await attachIntroCam(spaceId, recon.cams, { token, slug, onStatus });
+      const intro = await attachIntroCam(spaceId, recon.cams, { token, slug, onStatus, place: was && was.place });
       if (intro) console.log(`intro cutscene: ${intro.keys} keys, ${intro.seconds}s`);
     } catch (e) { console.warn('intro cutscene skipped:', e.message); }
 
@@ -144,7 +161,7 @@ export async function shareCreation(S, sogBlob, {
     //    it registers the space as published (feed order) and tells the
     //    creator's followers only when they asked for it. Best-effort — the
     //    share itself is complete without it.
-    if (privacy === 'Open') {
+    if (!was && privacy === 'Open') {
       try {
         await api('/spaces/update-privacy', token, { spaceId, roomPrivacy: 'Public', informFollowers: !!informFollowers });
       } catch (e) { console.warn('publish registration skipped:', e.message); }
@@ -157,6 +174,22 @@ export async function shareCreation(S, sogBlob, {
     }
     throw e;
   }
+}
+
+const TRAINED = 'splats trained in the browser by Splat.js';
+
+/** What an update of a shared scene has to know: its stamp and description, and
+ *  which model is the splat and where it stands. */
+async function sharedBefore(spaceId, token) {
+  const path = `/spaces/${encodeURIComponent(spaceId)}`;
+  const { splatjs, roomDescription } = (await api(path, token)).data.data;
+  // the same file can go by two CDN hosts; a streaming version keeps the original's address
+  const file = splatjs.sogUrl.split('/').pop();
+  const { entities } = (await api(`${path}/entities?limit=200`, token)).data;
+  const model = entities.find((e) => JSON.stringify(e.entity_data).includes(file));
+  if (!model) throw new Error('its splat is no longer in the space');
+  const { position, rotation, scale } = model.entity_data;
+  return { splatjs, description: roomDescription || '', modelId: model.entity_id, place: { position, rotation, scale } };
 }
 
 /** uploadFile that shrugs off a stray 429 or network blip with a short

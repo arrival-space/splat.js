@@ -287,10 +287,10 @@ export function buildIntroSequence(cams, { model = DEFAULT_MODEL } = {}) {
 /** Give a freshly created space its intro flight. Best-effort by contract: the
  *  caller's upload is finished and correct without it, so every failure here is
  *  reported and swallowed. Returns { entityId, keys, seconds } or null. */
-export async function attachIntroCam(spaceId, cams, { token, slug = 'splat', onStatus = () => {} } = {}) {
-  const seq = buildIntroSequence(cams);
+export async function attachIntroCam(spaceId, cams, { token, slug = 'splat', onStatus = () => {}, place = null } = {}) {
+  const seq = buildIntroSequence(cams, { model: { ...DEFAULT_MODEL, ...JSON.parse(JSON.stringify(place || {})) } });
   if (!seq) return null;
-  const keys = seq.data.entities['main-camera'].position.keyframes.length;
+  const flown = seq.data.entities['main-camera'].position.keyframes;
   onStatus('Building the intro flight …');
   const blob = new Blob([JSON.stringify(seq)], { type: 'application/json' });
   const { resourceKey } = await uploadFile(blob, `${slug}_intro.path`, {
@@ -303,5 +303,5 @@ export async function attachIntroCam(spaceId, cams, { token, slug = 'splat', onS
     entity_id: entityId,
     entity_data: { displayName: 'Intro flight', autoPlay: true, loop: false },
   });
-  return { entityId, keys, seconds: +((keys - 1) * KEY_EVERY / FPS).toFixed(1) };
+  return { entityId, keys: flown.length, seconds: +(flown[flown.length - 1].frameNumber / FPS).toFixed(1) };
 }

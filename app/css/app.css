@@ -843,6 +843,7 @@ a.cbtn { text-decoration: none; }
 .upcard-opt input[type="checkbox"] { accent-color: var(--accent); }
 /* the one line under the publish toggle that says what it means */
 .sh-hint { display: block; font-size: 11.5px; color: var(--muted); margin: -4px 0 2px 25px; }
+#sh-priv-row[hidden] + .sh-hint { margin-left: 0; }   /* no checkbox to line up with */
 #gallery { margin-top: 2px; }
 /* the wall is a FEED: post-style cards, one under the other, the whole
    card is the View action */

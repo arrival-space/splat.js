@@ -1024,7 +1024,7 @@ async function localRunTiles(shares = new Map()) {
       (r.sog || retrainable || (r.state && r.recon)) && { label: 'Train', act: () => { S._localRun = r; trainLocalChoice(); } },
       ...(sh ? shareMenuItems(sh)
         : r.spaceId ? [{ label: 'Copy link', act: async () => { try { await navigator.clipboard.writeText(shareLinkOf(r.spaceId)); flash('Link copied.', 2500); } catch { flash(shareLinkOf(r.spaceId), 8000); } } }] : []),
-      r.sog && r.recon && !r.spaceId && { label: 'Share', act: () => shareDialog(r) },
+      r.sog && r.recon && (!r.spaceId || sh) && { label: sh ? 'Update share' : 'Share', act: () => shareDialog(r) },
       { label: 'Delete', danger: true, act: async () => { await deleteRun(r.id); b.remove(); } },
     ]);
     b.addEventListener('click', () => {
@@ -1605,6 +1605,7 @@ async function open(preset, autostart = false) {
   if (S.session) { S.session.pause(); S.session.dispose(); }
   S.session = null;
   S.preset = preset;
+  S.sourceSpace = preset.sourceSpace || null;   // the shared scene this one is trained from: Share offers to update it
   S.state = 'ready';
   S.picking = false; S.pending = null;
   S.scene = null;
@@ -2417,6 +2418,7 @@ function startTraining() {
       frames: (S.photos || []).length, thumb,
       // own-photo runs can train again from the device's capture store
       ownSrc: pid === '__own' || pid === '__last',
+      sourceSpace: S.sourceSpace,
     });
   })().catch(() => {});
   const first = S.scene.cams.find((c) => c.R && c.state !== 'holdout') || S.scene.cams[0];
@@ -3406,7 +3408,7 @@ function trainLocalChoice() {
       if (!set) { flash('The photos are no longer stored on this device.', 6000); return; }
       stopTour();
       S.restored = null;
-      await open(set);
+      await open({ ...set, sourceSpace: r.spaceId || r.sourceSpace });
       if (!WALL_FIRST) showDetail(set);
     } else if (src && Array.isArray(src.urls) && src.urls.length && src.urls.every(Boolean)) {
       // URL-backed run (a preset or a shared creation's photos): the set
@@ -3421,6 +3423,7 @@ function trainLocalChoice() {
         links: [], blurb: '', count: n,
         approx: n <= 20 ? '~3 min' : n <= 60 ? '~6 min' : '~10 min',
         urlList: src.names.map((nm, i) => ({ url: src.urls[i], name: nm })),
+        sourceSpace: r.spaceId || r.sourceSpace,
       };
       await open(set);
       if (!WALL_FIRST) showDetail(set);
@@ -3551,6 +3554,7 @@ async function continueLocalRun(viewOnly = false) {
   S.session = null; S.share = null; S.restored = null;
   S._viewerOpen = false;
   S._fromSpace = null;
+  S.sourceSpace = lr.spaceId || lr.sourceSpace || null;
   S._thumbsUrl = null; S._thumbPack = null;
   if (history.state && history.state.sj) history.replaceState(null, '');
   S.plyBlob = null; S.sogBlob = null;
@@ -3949,8 +3953,10 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
         Publish to Community</label>
     </div>` : ''}
     <div class="sh-form" ${(downloadsOnly || link) ? 'hidden' : ''}>
+    <label class="upcard-opt" id="sh-into-row" hidden>Share as
+      <select id="sh-into"><option value="">a new scene</option></select></label>
     <input id="sh-title" type="text" spellcheck="false" maxlength="80">
-    <label class="upcard-opt"><input type="checkbox" id="sh-priv" checked>
+    <label class="upcard-opt" id="sh-priv-row"><input type="checkbox" id="sh-priv" checked>
       Publish to Community</label>   <!-- checked stores "Open" (the only privacy the gallery lists); off stores "Link Only", which still resolves -->
     <span class="sh-hint" id="sh-hint"></span>
     <label class="upcard-opt" id="sh-inform-row"><input type="checkbox" id="sh-inform" checked>
@@ -4042,27 +4048,57 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
   card.querySelector('#sh-cancel').addEventListener('click', close);
   // followers are only told about public scenes
   const priv = card.querySelector('#sh-priv');
+  const into = card.querySelector('#sh-into');
+  const go = card.querySelector('#sh-go');
   const syncInform = () => {
-    card.querySelector('#sh-inform-row').hidden = !priv.checked;
-    // what the toggle means, in the one line it takes to say it
-    card.querySelector('#sh-hint').textContent = priv.checked
+    card.querySelector('#sh-priv-row').hidden = !!into.value;
+    card.querySelector('#sh-inform-row').hidden = !!into.value || !priv.checked;
+    // what the choice means, in the one line it takes to say it
+    card.querySelector('#sh-hint').textContent = into.value
+      ? 'Replaces the splat. The link, the place in Community and the visits stay.'
+      : priv.checked
       ? 'On the wall for everyone, and anyone with the link can open it.'
       : 'Only people you send the link to.';
     // and the button promises what actually happens: nothing is published
     // when the scene is only a link
-    card.querySelector('#sh-go').textContent = priv.checked ? 'Share' : 'Get link';
+    go.textContent = into.value ? 'Update' : priv.checked ? 'Share' : 'Get link';
   };
   priv.addEventListener('change', syncInform);
   syncInform();
+  // scenes shared before can take this splat instead of a new one; the scene
+  // the photographs came from is already chosen
+  const source = String((rec ? rec.spaceId || rec.sourceSpace : S.sourceSpace) || '');
+  let shared = [];
+  const newTitle = input.value;
+  into.addEventListener('change', () => {
+    input.value = into.value ? shared.find((s) => String(s.id) === into.value).title : newTitle;
+    syncInform();
+  });
+  if (hasToken() && !link && !downloadsOnly) (async () => {
+    go.disabled = !!source;   // not a new scene by a quick press
+    try {
+      const { fetchMine } = await import('./share.js');
+      shared = (await fetchMine()) || [];
+      for (const s of shared) into.add(new Option(`an update of ${s.title || s.id}`, s.id));
+      card.querySelector('#sh-into-row').hidden = !shared.length;
+      if (shared.some((s) => String(s.id) === source)) {
+        into.value = source;
+        into.dispatchEvent(new Event('change'));
+      }
+    } catch (e) { /* offline: a new scene is still possible */ }
+    go.disabled = false;
+  })();
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') card.querySelector('#sh-go').click();
     if (e.key === 'Escape') close();
   });
   card.querySelector('#sh-go').addEventListener('click', async () => {
     const title = input.value.trim() || 'My splat';
-    const privacy = card.querySelector('#sh-priv').checked ? 'Open' : 'Link Only';
+    const update = into.value || null;
+    const privacy = update ? shared.find((s) => String(s.id) === update).privacy
+      : card.querySelector('#sh-priv').checked ? 'Open' : 'Link Only';
     const includePhotos = !!card.querySelector('#sh-photos')?.checked;
-    const informFollowers = privacy === 'Open' && !!card.querySelector('#sh-inform')?.checked;
+    const informFollowers = !update && privacy === 'Open' && !!card.querySelector('#sh-inform')?.checked;
     const popup = hasToken() ? null : window.open('', 'arrival-oauth', 'width=480,height=720');
     if (!hasToken() && !popup) {
       flash('The sign-in window was blocked — allow popups for this site and try again.', 8000);
@@ -4078,7 +4114,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
     const pct = (p) => { if (live()) card.querySelector('#sh-bar').style.width = `${p}%`; };
     form.hidden = true;
     work.hidden = false;
-    head.textContent = privacy === 'Open' ? 'Publishing your scene …' : 'Making your link …';
+    head.textContent = update ? `Updating ${title} …` : privacy === 'Open' ? 'Publishing your scene …' : 'Making your link …';
     say('Preparing the model …');
     S.uploading = true;
     try {
@@ -4086,7 +4122,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
       const sog = rec ? rec.sog : await getSogBlob();
       const thumb = rec ? (rec.thumb || null) : ((await photoThumb()) || (await renderShareThumb()));
       const { spaceId, spaceUrl, link } = await shareCreation(S, sog, {
-        title, privacy, includePhotos, informFollowers, thumbBlob: thumb, popup,
+        title, privacy, includePhotos, informFollowers, thumbBlob: thumb, popup, update,
         device: deviceLabel(),   // local runs were trained on this very machine
         ...(rec ? {
           recon: rec.recon,
@@ -4115,7 +4151,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
       renderAccount();   // the share may have signed this visitor in
 
       if (!live()) {   // closed while it worked — then the note is all there is
-        flash(`${title} is shared`, 300000, [
+        flash(`${title} is ${update ? 'updated' : 'shared'}`, 300000, [
           { label: 'View link', href: link },
           { label: 'Enter the space ↗', href: spaceUrl, blank: true },
           { label: 'Copy link', copy: link },
@@ -4123,7 +4159,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
         return;
       }
       work.hidden = true;
-      head.textContent = privacy === 'Open' ? `${title} is on the wall` : 'Your link is ready';
+      head.textContent = update ? `${title} is updated` : privacy === 'Open' ? `${title} is on the wall` : 'Your link is ready';
       const done = card.querySelector('#sh-done');
       card.querySelector('#sh-done-url').value = link;
       card.querySelector('#sh-done-enter').href = spaceUrl;
@@ -4731,7 +4767,7 @@ function trainFromShare() {
   stopTour();
   // remember where we came from: ‹ and × on the setup card return INTO this
   // scene instead of dumping the visitor on the front page
-  S._fromSpace = S.share ? S.share.id : null;
+  S._fromSpace = S.sourceSpace = S.share ? S.share.id : null;
   // the SHARE's title names the set — the recon carries the original
   // creator's local set name ("Your photos"), meaningless to this visitor
   const name = (S.share && S.share.title) || rj.name || 'Shared sample';
