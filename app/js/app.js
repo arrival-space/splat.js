@@ -14,6 +14,7 @@ import { recordCaptureVideo, cameraSupported } from './camera.js';
 import { saveLastCapture, loadLastCapture } from './store.js';
 import { zipStore } from './zip.js';
 import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, API_BASE } from './arrival.js';
+import { qrSvg } from './qr.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
 import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
@@ -355,21 +356,11 @@ function boot() {
     const rb = $('btn-record');
     rb.hidden = false;
     rb.addEventListener('click', async () => {
-      // a phone is walked with: the scan that shows what it has seen (live.html). Not in the
-      // app's own run (?embed=1), which a page change would end
-      if (!EMBED && matchMedia('(pointer: coarse)').matches && 'requestVideoFrameCallback' in HTMLVideoElement.prototype) {
-        location.href = 'live.html';
-        return;
-      }
-      try {
-        const got = await recordCaptureVideo();
-        if (!got) return;
-        if (got.kind === 'video') useOwnVideo(got.file);
-        else useOwnPhotos(got.files);   // stills: straight in, no extraction
-      } catch (e) {
-        console.error(e);
-        flash(`Camera unavailable: ${e.message}`, 6000);
-      }
+      // a phone is walked with: the scan that shows what it has seen (live.html)
+      if (matchMedia('(pointer: coarse)').matches && 'requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+        location.href = S.embed ? 'live.html?embed=1' : 'live.html';
+      } else if (S.embed) recordHere();   // the splat is for the Space this computer came from
+      else phoneOrHere();
     });
   }
 
@@ -663,8 +654,38 @@ function boot() {
   }
 }
 
+/** Capture on a computer: a phone walks better, and its scan is one QR code away. The
+ *  code is made here (qr.js); nobody else is told the address. */
+function phoneOrHere() {
+  const c = document.createElement('div');
+  c.className = 'upcard capcard';
+  c.id = 'capcard';
+  c.innerHTML = `
+    <button class="card-x" aria-label="Close">&times;</button>
+    <b>Capture with your phone</b>
+    ${qrSvg(new URL('live.html', location.href).href)}
+    <p class="fine">Point the phone's camera at the code. The place builds up as points while you walk, the phone takes the photos by itself, and the splat is made there.</p>
+    <button class="btn btn-outline" id="cap-here">Use this computer's camera</button>`;
+  document.body.appendChild(c);
+  c.querySelector('.card-x').addEventListener('click', () => c.remove());
+  c.querySelector('#cap-here').addEventListener('click', () => { c.remove(); recordHere(); });
+}
+
+async function recordHere() {
+  try {
+    const got = await recordCaptureVideo();
+    if (!got) return;
+    if (got.kind === 'video') useOwnVideo(got.file);
+    else useOwnPhotos(got.files);   // stills: straight in, no extraction
+  } catch (e) {
+    console.error(e);
+    flash(`Camera unavailable: ${e.message}`, 6000);
+  }
+}
+
 /** ?embed=1: the app's files go in as if dropped here — a video to its
- *  frame picking, photos to Start training. Without them (opened by hand,
+ *  frame picking, photos to Start training. With &capture=1 a live scan took the
+ *  pictures for it (live.html?embed=1). Without a run (opened by hand,
  *  or the run already handed back) this is the plain front page. */
 async function startEmbed() {
   const given = EMBED === 'page' ? await askPage() : await readHandoff().catch(() => null);
@@ -672,13 +693,18 @@ async function startEmbed() {
   S.embed = given;
   document.documentElement.classList.add('embed');
   $('start').hidden = true;
-  useOwnPhotos(given.files);
+  if (new URLSearchParams(location.search).has('capture')) openScan();
+  else useOwnPhotos(given.files);
 }
 
 /** ?capture=1: a live scan (live.js) has just stored its photographs and wants the
  *  splat. The address forgets it, so a reload is the front page, not a new run. */
-async function startCapture() {
+function startCapture() {
   history.replaceState(null, '', location.pathname);
+  openScan();
+}
+
+async function openScan() {
   const set = await openCaptureSet();
   if (!set) { location.replace('index.html'); return; }
   open(set, true);
@@ -3289,8 +3315,9 @@ function renderControls() {
       try {
         const blob = await getSogBlob();
         // named for what was filmed: the app's file, not this set's generic "Your video"
-        const name = `${S.embed.files[0].name.replace(/\.[^.]*$/, '')}.sog`;
-        await returnSplat(S.embed, new File([blob], name));
+        const [filmed] = S.embed.files;
+        const name = filmed ? filmed.name.replace(/\.[^.]*$/, '') : 'Scan';
+        await returnSplat(S.embed, new File([blob], `${name}.sog`));
       } catch (e) {
         console.error(e);
         put.disabled = false;

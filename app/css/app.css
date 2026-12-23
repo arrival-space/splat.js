@@ -820,6 +820,10 @@ label.btn { cursor: pointer; }
   width: min(420px, 88%);
   z-index: 60;
 }
+/* Capture on a computer: the phone's way in, or this camera */
+.capcard { top: 50%; align-items: center; text-align: center; }
+.capcard svg { width: 200px; border-radius: 8px; }
+.capcard .fine { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
 .fail-why { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
 .fail-tips { margin: 2px 0 4px; padding-left: 18px; display: grid; gap: 7px; }
 .fail-tips li { font-size: 12.5px; color: var(--muted); line-height: 1.45; }

@@ -10,9 +10,11 @@ import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
 import { saveLastCapture } from './store.js';
 import { startPreview } from './preview.js';
+import { readHandoff, leaveHandoff } from './handoff.js';
 
 const EDGE = 480;                 // the tracker's frame, long edge
 const ENOUGH = 12;                // photographs for a splat, at least (as for a video in app.js)
+const EMBED = new URLSearchParams(location.search).has('embed');   // the scan is for a Space of the app's (handoff.js)
 const $ = (id) => document.getElementById(id);
 const view = $('view');
 
@@ -247,6 +249,7 @@ async function finish() {
   stream.getTracks().forEach((t) => t.stop());
   drawCorners(null);
   $('camera').hidden = $('stop').hidden = true;
+  $('leave').hidden = false;
   $('copy').hidden = !NUMBERS;
   look();
   if (!cloud.count) return;
@@ -384,10 +387,14 @@ $('go').addEventListener('click', async () => {
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('again').addEventListener('click', () => workers.track.postMessage({ type: 'restart' }));
 $('stop').addEventListener('click', finish);
-$('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = 'index.html?capture=1'; });   // the app needs the GPU to itself
+$('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
 $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
   try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }
+});
+if (EMBED) for (const back of document.querySelectorAll('.back')) back.addEventListener('click', async (e) => {
+  e.preventDefault();
+  leaveHandoff(await readHandoff());
 });
 addEventListener('resize', resize);
 resize();
