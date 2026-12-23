@@ -25,7 +25,7 @@
   #err2 { color: #f2a03f; }
   #numbers { font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre-wrap; }
   .bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 24px 16px calc(18px + env(safe-area-inset-bottom));
-    display: flex; justify-content: center; gap: 12px; background: linear-gradient(rgba(7, 9, 9, 0), rgba(7, 9, 9, .75)); }
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; background: linear-gradient(rgba(7, 9, 9, 0), rgba(7, 9, 9, .75)); }
   .btn { font: inherit; color: var(--paper); background: rgba(20, 26, 26, .9); border: 1px solid #2c3636; border-radius: 10px; padding: 12px 18px; white-space: nowrap; }
   a.btn { text-decoration: none; }
   .btn-accent { background: var(--accent); color: #06201d; border-color: var(--accent); font-weight: 600; }
@@ -50,12 +50,13 @@
   <button class="btn btn-accent" id="stop">Done</button>
   <button class="btn" id="copy" hidden>Copy numbers</button>
   <button class="btn btn-accent" id="splat" hidden></button>
+  <button class="btn btn-accent" id="topc" hidden></button>
 </div>
 <div class="card" id="start">
   <div>
     <h1>Scan a place</h1>
     <p>The place builds up as points on the screen while you walk, and the phone takes the photos by itself.
-      Orange has no photo from where you are yet: keep it in view until it turns. Start by moving sideways, slowly, and keep moving: turning on the spot shows it nothing new. If it loses the place, point back at something it has already seen. After Done you can turn around a rough preview, and have the real splat made from the photos right here on the phone. Nothing is uploaded.</p>
+      Orange has no photo from where you are yet: keep it in view until it turns. Start by moving sideways, slowly, and keep moving: turning on the spot shows it nothing new. If it loses the place, point back at something it has already seen. After Done you can turn around a rough preview, and have the real splat made from the photos right here on the phone. <span id="where">Nothing is uploaded.</span></p>
     <button class="btn btn-accent" id="go">Start camera</button>
     <a class="btn back" href="index.html">Back</a>
     <p id="err" style="color: #f2a03f; margin-top: 14px"></p>

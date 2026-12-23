@@ -11,6 +11,7 @@ import { PointView, orbit } from './pointview.js';
 import { saveLastCapture } from './store.js';
 import { startPreview } from './preview.js';
 import { readHandoff, leaveHandoff } from './handoff.js';
+import { phoneSide } from './relay.js';
 
 const EDGE = 480;                 // the tracker's frame, long edge
 const ENOUGH = 12;                // photographs for a splat, at least (as for a video in app.js)
@@ -38,6 +39,7 @@ const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, done = false;
 let review = null;                // after Done: { R, pivot, up, yaw, pitch, dist }
 let preview = null, sharpening = false;   // the first splat (preview.js), while it is up · it is still being trained
+let computer = null, kept = null;  // sends to the computer whose QR code was read (relay.js) · the photographs as stored
 let settled = null;               // resolves the wait in finish()
 
 const SAY = {
@@ -318,8 +320,10 @@ async function keepPhotos() {
   const files = photos.filter((p) => p.blob).map((p, i) => ({ name: `scan_${String(i + 1).padStart(4, '0')}.jpg`, blob: p.blob, exif, pose: p.pose }));
   try {
     await saveLastCapture({ kind: 'video', created: Date.now(), files });
+    kept = files;
     go.textContent = 'Make the splat';
     go.disabled = false;
+    if (computer) offerComputer();
     return true;
   } catch (e) {
     console.error('save', e);
@@ -327,6 +331,45 @@ async function keepPhotos() {
     $('err2').textContent = `This browser does not keep the photos: ${e && e.message}`;
     return false;
   }
+}
+
+// ---- the computer whose QR code brought the phone here ----
+
+async function connect(secret) {
+  try {
+    const send = await phoneSide(secret);
+    await send({ hello: true });
+    computer = send;
+    $('where').textContent = 'Or on your computer, which is connected: then the photos go there encrypted, through our server, which cannot read them and keeps nothing.';
+    if (kept) offerComputer();
+  } catch (e) {
+    $('where').textContent = `Nothing is uploaded. Your computer is not connected (${e.message}): to solve there, scan a new code on it.`;
+  }
+}
+
+function offerComputer() {
+  $('splat').textContent = 'Solve here';
+  $('splat').classList.remove('btn-accent');
+  $('topc').textContent = 'Solve on the computer';
+  $('topc').hidden = false;
+}
+
+async function toComputer() {
+  const go = $('topc'), scan = Date.now();
+  go.disabled = $('splat').disabled = true;
+  $('err2').textContent = '';
+  try {
+    for (const [i, { blob, ...about }] of kept.entries()) {
+      go.textContent = `Sending ${i + 1} of ${kept.length}`;
+      await computer({ scan, i, of: kept.length, ...about }, blob);
+    }
+    go.textContent = 'The computer has it';
+  } catch (e) {
+    $('err2').textContent = `Not sent: ${e.message}. The photos are kept here.`;
+    go.textContent = 'Solve on the computer';
+    go.disabled = false;
+  }
+  $('splat').disabled = false;
 }
 
 function dragging() {
@@ -396,6 +439,8 @@ if (EMBED) for (const back of document.querySelectorAll('.back')) back.addEventL
   e.preventDefault();
   leaveHandoff(await readHandoff());
 });
+$('topc').addEventListener('click', toComputer);
+if (location.hash.length > 1) connect(location.hash.slice(1));
 addEventListener('resize', resize);
 resize();
 dragging();

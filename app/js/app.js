@@ -15,6 +15,7 @@ import { saveLastCapture, loadLastCapture } from './store.js';
 import { zipStore } from './zip.js';
 import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, API_BASE } from './arrival.js';
 import { qrSvg } from './qr.js';
+import { newSecret, computerSide } from './relay.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
 import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
@@ -654,21 +655,56 @@ function boot() {
   }
 }
 
-/** Capture on a computer: a phone walks better, and its scan is one QR code away. The
- *  code is made here (qr.js); nobody else is told the address. */
-function phoneOrHere() {
-  const c = document.createElement('div');
+/** Capture on a computer: a phone walks better, and its scan is one QR code away. The code
+ *  is made here (qr.js); nobody else is told the address. It carries a secret with which
+ *  the phone can send its photographs back here (relay.js), for the solve on this computer. */
+async function phoneOrHere() {
+  const c = document.createElement('div'), closed = new AbortController();
   c.className = 'upcard capcard';
   c.id = 'capcard';
   c.innerHTML = `
     <button class="card-x" aria-label="Close">&times;</button>
-    <b>Capture with your phone</b>
-    ${qrSvg(new URL('live.html', location.href).href)}
-    <p class="fine">Point the phone's camera at the code. The place builds up as points while you walk, the phone takes the photos by itself, and the splat is made there.</p>
+    <b id="cap-title">Capture with your phone</b>
+    <div id="cap-code"></div>
+    <p class="fine" id="cap-say"></p>
     <button class="btn btn-outline" id="cap-here">Use this computer's camera</button>`;
   document.body.appendChild(c);
-  c.querySelector('.card-x').addEventListener('click', () => c.remove());
-  c.querySelector('#cap-here').addEventListener('click', () => { c.remove(); recordHere(); });
+  const close = () => { closed.abort(); c.remove(); };
+  c.querySelector('.card-x').addEventListener('click', close);
+  c.querySelector('#cap-here').addEventListener('click', () => { close(); recordHere(); });
+
+  const files = [];
+  let scan = 0, have = 0;
+  const take = (about, blob) => {
+    if (about.hello) {
+      $('cap-title').textContent = 'Your phone is connected';
+      $('cap-code').hidden = $('cap-here').hidden = true;
+      $('cap-say').textContent = 'Scan the place with it. After Done, press Solve on the computer there. Keep this page open.';
+      return false;
+    }
+    if (about.scan !== scan) { scan = about.scan; files.length = have = 0; }
+    if (!files[about.i]) have++;
+    files[about.i] = { name: about.name, blob, exif: about.exif, pose: about.pose };
+    $('cap-say').textContent = `Receiving the photos: ${have} of ${about.of}`;
+    return have === about.of;
+  };
+  for (let done = false; !done;) {   // a code nobody reads for ten minutes gives way to a new one
+    const secret = newSecret(), page = new URL('live.html', location.href);
+    if (API_BASE.includes('-dev')) page.search = 'api=dev';
+    const side = await computerSide(secret, closed.signal), there = await side.open();
+    if (closed.signal.aborted) return;
+    if (there) page.hash = secret;
+    $('cap-code').innerHTML = qrSvg(page.href);
+    $('cap-say').textContent = 'Point the phone\'s camera at the code. The place builds up as points while you walk, and the phone takes the photos by itself. The splat is made on the phone'
+      + (there ? ', or here: then the photos come over encrypted, through our server, which cannot read them and keeps nothing.' : '.');
+    if (!there) return;
+    done = await side.receive(take);
+  }
+  if (closed.signal.aborted) return;
+  c.remove();
+  const rec = { kind: 'video', created: Date.now(), files };
+  persistCapture(rec);
+  openScan(rec);
 }
 
 async function recordHere() {
@@ -704,8 +740,8 @@ function startCapture() {
   openScan();
 }
 
-async function openScan() {
-  const set = await openCaptureSet();
+async function openScan(rec) {
+  const set = await openCaptureSet(rec);
   if (!set) { location.replace('index.html'); return; }
   open(set, true);
 }
