@@ -5123,22 +5123,27 @@ function renderHud() {
 
 // ── screen wake lock ────────────────────────────────────────────────────────
 // a long run gets no touches, and phones dim and lock the screen — hold a
-// wake lock while the pipeline works (and while the done-tour is playing)
-let wakeLock = null;
-async function updateWakeLock() {
+// wake lock while the pipeline works (and while the done-tour is playing).
+// Safari gives it only to a page that has been tapped, and the live scan starts
+// the training here without one: so again with every tap, and the first is asked for
+const TAP = 'Tap the screen once to keep the phone awake while it works.';
+let wakeLock = null, refused = false, tapped = false;   // wakeLock: the request, then the lock
+function updateWakeLock() {
   const want = document.visibilityState === 'visible' &&
     (S.state === 'prep' || S.state === 'train' || (S.state === 'done' && !!S.tour));
   if (want && !wakeLock && navigator.wakeLock) {
-    try {
-      wakeLock = await navigator.wakeLock.request('screen');
-      wakeLock.addEventListener('release', () => { wakeLock = null; });
-    } catch { /* denied (battery saver etc.) — nothing to do */ }
+    const asked = wakeLock = navigator.wakeLock.request('screen'), gone = () => { if (wakeLock === asked) wakeLock = null; };
+    asked.then((lock) => { lock.addEventListener('release', gone); refused = false; }, () => {   // denied: no tap yet, or the battery saver
+      gone();
+      refused = true;
+    });
   } else if (!want && wakeLock) {
-    try { wakeLock.release(); } catch { /* already gone */ }
+    wakeLock.then((lock) => lock.release(), () => {});
     wakeLock = null;
   }
 }
 document.addEventListener('visibilitychange', updateWakeLock);
+for (const tap of ['click', 'touchend']) document.addEventListener(tap, () => { tapped = true; updateWakeLock(); if (S.flash?.msg === TAP) S.flash = null; }, true);
 
 // ── main loop ───────────────────────────────────────────────────────────────
 let lastPulse = 0;
@@ -5223,6 +5228,7 @@ function loop() {
   const dt = Math.min(0.05, (now - lastLoopT) / 1000);
   lastLoopT = now;
   if (S.flash && now > S.flash.until) S.flash = null;
+  if (refused && !tapped && !S.flash) flash(TAP, 60000);   // after what else there is to say
   const wlWant = `${S.state}:${!!S.tour}`;
   if (wlWant !== S._wlKey) { S._wlKey = wlWant; updateWakeLock(); }
   // the tour can stop from any interaction — keep the play button honest

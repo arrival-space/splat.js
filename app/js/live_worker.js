@@ -22,12 +22,12 @@ function toGray(rgba, out) {
 }
 
 const roles = {
-  track({ w, h, adjust, dense }) {
+  track({ w, h, f, adjust, dense }) {
     let ask = 0;
     const asked = new Map();
     adjust.onmessage = ({ data }) => { asked.get(data.id)(data.result); asked.delete(data.id); };
     const tracker = new LiveTracker({
-      w, h,
+      w, h, f,
       adjust: (problem, opts) => new Promise((res) => { asked.set(++ask, res); adjust.postMessage({ id: ask, problem, opts }); }),
     });
     const grays = [new Float32Array(w * h), new Float32Array(w * h)];

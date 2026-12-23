@@ -28,6 +28,7 @@ const middle = (a) => at(a, 0.5);
 const pair = (a) => `${at(a, 0.5).toFixed(0)}/${at(a, 0.95).toFixed(0)}`;
 
 let cloud, workers, stream, frame = null;      // frame: { w, h, f }
+let wider = null, wide = false;   // the camera with the ultra-wide lens, if there is one: { id, zoom } · it is on
 let pump = null, busy = false, waiting = false, id = 0, last = 0, sent = new Map();
 let state = 'init', segment = 0, pose = null, everTracked = false, lost = 0, found = 0, keyframes = 0;
 let lostAt = 0;                   // when the place was lost, while it is
@@ -162,11 +163,18 @@ function begin() {
   frame = null;   // the next one starts the workers, whichever way the phone is held now
   begun = true;
   lockExposure(stream.getVideoTracks()[0]).catch(() => {});
+  stayAwake();
   look();
 }
 
+/** Safari allows it right after a tap; it ends whenever the page is hidden */
+function stayAwake() {
+  if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
+}
+document.addEventListener('visibilitychange', () => { if (begun && !document.hidden) stayAwake(); });
+
 function startWorkers(w, h) {
-  frame = { w, h, f: 0.8 * EDGE };
+  frame = { w, h, f: (wide ? 0.8 * wider.zoom : 0.8) * EDGE };
   const mk = (role, extra, transfer) => {
     const k = new Worker(new URL('./live_worker.js', import.meta.url), { type: 'module' });
     k.onmessage = (e) => on[e.data.type](e.data);
@@ -179,7 +187,7 @@ function startWorkers(w, h) {
     adjust: mk('adjust', { port: a.port2 }, [a.port2]),
     dense: mk('dense', { port: d.port2 }, [d.port2]),
     photo: mk('photo'),
-    track: mk('track', { adjust: a.port1, dense: d.port1 }, [a.port1, d.port1]),
+    track: mk('track', { f: frame.f, adjust: a.port1, dense: d.port1 }, [a.port1, d.port1]),
   };
 }
 
@@ -232,6 +240,8 @@ function look() {
   $('making').hidden = !making;
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
   $('begin').hidden = begun;
+  $('lens').hidden = begun || !wider;
+  $('lens').textContent = wide ? 'Normal lens' : 'Wide lens';
   $('camera').hidden = $('stop').hidden = !begun || done;
   $('fly').hidden = !done || making || !path || !!flown;
   $('improve').hidden = !preview || making || preview.improved();
@@ -293,8 +303,8 @@ function progress(step, share) {
   if (!known() && wait.share >= 0.35) wait.all = Math.max(wait.all, (performance.now() - wait.from) / 1000 / wait.share);
 }
 
-/** seconds a photograph took the last time on this device */
-const known = () => Number(localStorage.getItem('splat.wait'));
+/** the last wait on this device, for one photograph: twice as many take 2.4 times as long */
+const GROWS = 1.25, known = () => Number(localStorage.getItem('splat.pace'));
 
 /** 80 s are about 2 minutes, not one */
 function inWords(s) {
@@ -347,7 +357,7 @@ async function finish() {
   cameraOn = false;
   if (!cloud.count) { look(); return; }
   wait.from = performance.now();
-  wait.all = known() * photos.length;
+  wait.all = known() * photos.length ** GROWS;
   progress('Adjusting the cameras', 0.02);
   toStart();
   look();
@@ -375,7 +385,7 @@ async function finish() {
       onDone: made,
       onLost: () => { preview = null; if (making) made(); else look(); },
     });
-    localStorage.setItem('splat.wait', (performance.now() - wait.from) / 1000 / use.length);
+    localStorage.setItem('splat.pace', (performance.now() - wait.from) / 1000 / use.length ** GROWS);
     toStart(preview.cams);
     look();
   } catch (e) {   // no WebGPU, no memory: the points stay
@@ -509,18 +519,50 @@ function dragging() {
 
 // ---- start ----
 
-async function start() {
+async function openCamera(which) {
   stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+    video: { ...which, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
   });
   view.srcObject = stream;
   await view.play().catch(() => {});
+}
+
+/** The ultra-wide lens is the zoom below 1 of a back camera: on an iPhone of the one that
+ *  joins its lenses, which is not the one a page is given first. */
+async function findWider() {
+  const now = stream.getVideoTracks()[0].getSettings().deviceId, all = await navigator.mediaDevices.enumerateDevices();
+  wider = all.filter((d) => d.kind === 'videoinput' && d.getCapabilities).map((d) => ({ id: d.deviceId, from: now, ...d.getCapabilities() }))
+    .filter((c) => c.zoom && c.zoom.min < 1 && c.facingMode && c.facingMode.includes('environment'))
+    .sort((a, b) => (b.id === now) - (a.id === now)).map(({ id, from, zoom }) => ({ id, from, zoom: zoom.min }))[0] || null;
+  look();
+}
+
+async function changeLens() {
+  $('lens').disabled = $('begin').disabled = true;
+  try {
+    if (wider.id !== wider.from) {
+      const old = stream;
+      await openCamera({ deviceId: { exact: wide ? wider.from : wider.id } });
+      old.getTracks().forEach((t) => t.stop());
+    }
+    if (!wide || wider.id === wider.from) await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: wide ? 1 : wider.zoom }] });
+    wide = !wide;
+  } catch (e) {
+    console.error('lens', e);
+    $('err2').textContent = `The lens cannot be changed: ${e.message}`;
+  }
+  $('lens').disabled = $('begin').disabled = false;
+  look();
+}
+
+async function start() {
+  await openCamera({ facingMode: { ideal: 'environment' } });
   if (!view.requestVideoFrameCallback) throw new Error('this browser has no requestVideoFrameCallback');
-  if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
   $('start').hidden = true;
   $('bottom').hidden = false;
   lineUp();
+  findWider().catch((e) => console.warn('lens', e));
   view.requestVideoFrameCallback(onVideoFrame);
   if (NUMBERS) setInterval(() => { $('numbers').textContent = numbers(); }, 500);
 }
@@ -541,6 +583,7 @@ $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('fly').addEventListener('click', fly);
 $('improve').addEventListener('click', improve);
 $('begin').addEventListener('click', begin);
+$('lens').addEventListener('click', changeLens);
 $('again').addEventListener('click', lineUp);
 $('stop').addEventListener('click', finish);
 $('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
