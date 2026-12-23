@@ -204,13 +204,13 @@ function look() {
   $('cloud').style.opacity = done ? (preview ? 0 : making ? 0.35 : 1) : cameraOn ? 0 : 1;
   $('first').hidden = !preview;
   $('numbers').hidden = !$('first').hidden;
-  $('photos').hidden = !photos.length || !!making;
+  $('photos').hidden = !photos.length || done;
   $('making').hidden = !making;
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
   $('camera').hidden = done;
   $('fly').hidden = !done || !!making || !path || !!flown;
   $('improve').hidden = !preview || !!making || preview.improved();
-  $('photos').textContent = `${photos.length} photos${preview ? '' : ` · ${Math.round(100 * share)} % done`}`;
+  $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
   $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
