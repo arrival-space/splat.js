@@ -738,6 +738,10 @@ export class Session {
 
   pause() { this.training = false; }
 
+  /** No training steps while `on`, for a view being turned by hand: the loop itself goes
+   *  on and draws, so nothing under way (a refine, a readback) meets a second one. */
+  hold(on) { this._held = on; }
+
   /** Raise the training horizon by `moreIters` and resume. The trainer's
    *  schedules (pos-lr decay, growth stop) are horizon-relative and stretch
    *  with it — this is a real continued run, not idling at floor lr. */
@@ -859,7 +863,10 @@ export class Session {
       this._em.emit('event', { kind: 'train-complete', iter: trainer.iter, splats: trainer.n });
     }
 
-    if (this.training) {
+    if (this.training && this._held) {
+      this._thrT = null;   // the pace is not measured over a rest
+      this.view._tick(this._frameCount, true);
+    } else if (this.training) {
       // Batch enough iterations per frame to keep the GPU busy. The batch
       // adapts to the device: ~120ms of GPU work per frame keeps a desktop
       // GPU saturated with few submits AND keeps metrics/UI alive on a phone

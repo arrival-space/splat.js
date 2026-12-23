@@ -206,8 +206,9 @@ function look() {
   $('numbers').hidden = !$('first').hidden;
   $('photos').hidden = !photos.length || !!making;
   $('making').hidden = !making;
+  $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
   $('camera').hidden = done && (!preview || !!making);
-  $('fly').hidden = !done || !!making || !path || !!flown;
+  $('fly').hidden = !done || (making && !preview) || !path || !!flown;
   $('photos').textContent = `${photos.length} photos${done && preview && !cameraOn ? '' : ` · ${Math.round(100 * share)} % done`}`;
   $('camera').textContent = done ? (cameraOn ? 'Preview' : 'Points') : cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
@@ -274,8 +275,8 @@ function fly() {
 /** nothing more is coming: the splat, or without one the points, to look at */
 function made() {
   making = 0;
-  if (path) fly();
-  else { review = around(pose); look(); }
+  if (path && !review && !flown) fly();
+  else look();
 }
 
 async function finish() {
@@ -313,7 +314,7 @@ async function finish() {
       onDone: made,
       onLost: () => { preview = null; if (making) made(); else look(); },
     });
-    look();
+    if (path) fly(); else look();
   } catch (e) {   // no WebGPU, no memory: the points stay
     console.error('preview', e);
     $('err2').textContent = `No preview here: ${e && e.message}`;
@@ -411,7 +412,7 @@ async function toComputer() {
 
 /** by hand from here on, from where the flight is */
 function turnable() {
-  if (!done || making || !cloud.count) return false;
+  if (!done || (making && !preview) || !cloud.count) return false;
   if (!review) { review = around(pose); flown = 0; look(); }
   return true;
 }
@@ -421,12 +422,13 @@ function dragging() {
   let spread = 0;
   const cv = $('cloud');
   cv.addEventListener('pointerdown', (e) => { held.set(e.pointerId, [e.clientX, e.clientY]); spread = 0; cv.setPointerCapture(e.pointerId); });
-  const up = (e) => { held.delete(e.pointerId); spread = 0; };
+  const up = (e) => { held.delete(e.pointerId); spread = 0; if (preview && !held.size) preview.hold(false); };
   cv.addEventListener('pointerup', up);
   cv.addEventListener('pointercancel', up);
   cv.addEventListener('pointermove', (e) => {
     const was = held.get(e.pointerId);
     if (!was || !turnable()) return;
+    if (preview) preview.hold(true);
     held.set(e.pointerId, [e.clientX, e.clientY]);
     if (held.size === 1) {
       review.yaw += (e.clientX - was[0]) * 0.006;

@@ -3,7 +3,7 @@
 //
 // Nothing is solved here: the scan's own cameras and points are taken as they are,
 // and the trainer runs for a short while on small pictures. It is drawn from the
-// first step on, so it sharpens while it is being turned.
+// first step on, so it sharpens while the camera flies.
 import { createSession, undistortFrames } from '../../src/index.js';
 
 /** photos: [{ blob, R, t }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
@@ -13,7 +13,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
   const long = Math.max(frame.w, frame.h);
   const session = createSession({
     maxIters: iters, holdout: -1, refineEvery: 500, initTarget: 60000, lowMem: true,
-    gpuChunkMs: 100, fenceRing: 2,   // the view is being turned meanwhile
+    gpuChunkMs: 100, fenceRing: 2,   // the camera flies meanwhile
     maxViewW: canvas.width, maxViewH: canvas.height,
     frames: { trainMaxDim: long, featMaxDim: long },
     trainer: { shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.05, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25 },
@@ -40,6 +40,8 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     },
     /** how much of the training is done, 0..1 */
     trained: () => session.trainer.iter / iters,
+    /** the training rests while the view is turned by hand */
+    hold: (on) => session.hold(on),
     stop() { session.dispose(); },
   };
 }

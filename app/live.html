@@ -33,6 +33,10 @@
     background: rgba(7, 9, 9, .82); text-align: center; pointer-events: none; }
   #making b { display: block; font-size: 17px; }
   #making span { color: var(--dim); }
+  #making.up { top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); padding: 0; background: none; }
+  #making.up b { display: none; }
+  #making.up span { color: var(--paper); font-weight: 600; }
+  #making.up .bar { height: 3px; margin-top: 4px; }
   .bar { height: 6px; margin-top: 12px; border-radius: 3px; background: #2c3636; overflow: hidden; }
   .bar i { display: block; height: 100%; width: 100%; border-radius: 3px; background: var(--accent); transform-origin: left; transition: transform .4s; animation: alive 1.2s ease-in-out infinite alternate; }
   @keyframes alive { to { opacity: .55; } }
