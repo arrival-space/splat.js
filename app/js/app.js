@@ -14,7 +14,7 @@ import { recordCaptureVideo, cameraSupported } from './camera.js';
 import { saveLastCapture, loadLastCapture } from './store.js';
 import { zipStore } from './zip.js';
 import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, API_BASE } from './arrival.js';
-import { readHandoff, leaveHandoff, returnSplat } from './handoff.js';
+import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
 import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
 // official demo scenes on the wall that are not bundled presets (Garden, The Lab, Camping)
@@ -45,7 +45,9 @@ const WALL_FIRST = /splat-js2/.test(location.pathname)
 
 // ?embed=1: the arrival.space app's Video to 3D sent its files here to train
 // in its place (handoff.js) — no wall, no account; the splat goes back to it.
-const EMBED = new URLSearchParams(location.search).get('embed') === '1';
+// ?embed=page: explore's Space page framed this page in the app's place (its
+// New Space video card) and hands the files over itself (askPage).
+const EMBED = new URLSearchParams(location.search).get('embed');
 
 // short first run (phones especially) — the done screen offers "+10k cycles"
 // which stretches the trainer's schedules and resumes. 20k, not 10k: with a
@@ -665,7 +667,7 @@ function boot() {
  *  frame picking, photos to Start training. Without them (opened by hand,
  *  or the run already handed back) this is the plain front page. */
 async function startEmbed() {
-  const given = await readHandoff().catch(() => null);
+  const given = EMBED === 'page' ? await askPage() : await readHandoff().catch(() => null);
   if (!given) { location.replace('index.html'); return; }
   S.embed = given;
   document.documentElement.classList.add('embed');
@@ -680,6 +682,34 @@ async function startCapture() {
   const set = await openCaptureSet();
   if (!set) { location.replace('index.html'); return; }
   open(set, true);
+}
+
+/** ?embed=page: the page framing this one has the files ("splat-js:ready"
+ *  asks for them, again till it answers: it may be listening only after this
+ *  page is up). Kept as the app's are, so a reload is still this run
+ *  (?embed=1 from then on); the way back only into this site — another
+ *  site's address, or a script, is no way back. */
+function askPage() {
+  if (window.parent === window) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const ask = () => window.parent.postMessage({ type: 'splat-js:ready' }, '*');
+    const asking = setInterval(ask, 500);
+    addEventListener('message', async function heard(e) {
+      if (e.source !== window.parent || e.data?.type !== 'splat-js:train') return;
+      removeEventListener('message', heard);
+      clearInterval(asking);
+      const { files, space, returnTo } = e.data;
+      const back = new URL(returnTo, location.href);
+      const ok = back.origin === location.origin && Array.isArray(files) && files.length > 0
+        && files.every((f) => f instanceof File);
+      if (!ok) return resolve(null);
+      const given = { files, space: String(space), returnTo: back.href };
+      await keepHandoff(given);
+      history.replaceState(null, '', `${location.pathname}?embed=1`);
+      resolve(given);
+    });
+    ask();
+  });
 }
 
 // WebGPU probe: navigator.gpu can EXIST while the adapter is unavailable

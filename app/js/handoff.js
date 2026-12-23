@@ -1,5 +1,7 @@
 // handoff.js — ?embed=1: the arrival.space app's Video to 3D sent this tab here
-// to train its files, in the app's place, and takes the splat back.
+// to train its files, in the app's place, and takes the splat back. (Explore's
+// Space page hands its files over by message instead, ?embed=page in app.js,
+// and they are kept here the same way.)
 //
 // The app (client_git react-ui/src/space-overlay/vid2-splat/splat-js-handoff.ts)
 // and this page share one origin, so one IndexedDB carries the Files across
@@ -32,6 +34,9 @@ async function run(use) {
 
 /** What the app gave this run: { files, space, returnTo }, or undefined. */
 export const readHandoff = () => run((store) => store.get('in'));
+
+/** The run's files, kept for a reload. */
+export const keepHandoff = (given) => run((store) => store.put(given, 'in'));
 
 /** Back to the app without a splat. */
 export async function leaveHandoff(given) {
