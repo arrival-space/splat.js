@@ -37,9 +37,8 @@ const roles = {
       for (let i = 0; i < smooth.length; i++) smooth[i] *= 255;
       return focusScore(smooth, w, h).focus;
     };
-    let n = 0, segment = 0, again = false, shutter = new Shutter({ w, h });
+    let n = 0, segment = 0, shutter = new Shutter({ w, h });
     return async ({ type, id, time, rgba, held }) => {
-      if (type === 'restart') { again = true; return; }
       if (type === 'end') {
         const lens = await tracker.settle(), poses = tracker.keyframes.map(({ R, t }) => ({ R, t }));
         if (lens) dense.postMessage({ type: 'poses', poses, f: tracker.f, range: tracker.depthRange() });
@@ -47,7 +46,6 @@ const roles = {
         postMessage({ type: 'settled', lens: lens && { f: tracker.f, ...lens }, poses, photos: shutter.photos.map((p) => ({ id: p.id, ...anchored(p.at, poses) })) });
         return;
       }
-      if (again) { again = false; tracker.restart(); }
       const t0 = performance.now(), clock = performance.timeOrigin;   // each thread has its own
       const pix = new Uint8ClampedArray(rgba);
       const gray = toGray(pix, grays[n++ & 1]);

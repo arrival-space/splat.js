@@ -39,7 +39,7 @@ let want = false, best = null;     // the shutter wants the full picture · the 
 const grabs = new Map();          // frame id -> its full picture, on its way
 let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much of it is covered
 const skipped = { init: 0, tracking: 0, lost: 0 };
-let cameraOn = false, done = false;
+let cameraOn = false, begun = false, done = false;   // begun: Start was pressed, until then the first view is lined up
 let making = false;               // the first splat is being made or improved
 const wait = { from: 0, share: 0, all: 0 };  // until there is something to see: since when · how far it is, 0..1 · seconds in all, 0 until that can be told
 let path = null, flown = 0;       // the camera on the walk's own path (flight.js) · when it last moved, 0: it stands
@@ -49,6 +49,7 @@ let computer = null, kept = null;  // sends to the computer whose QR code was re
 let settled = null;               // resolves the wait in finish()
 
 const SAY = {
+  ready: 'Line up the first view',
   start: 'Move slowly sideways',
   lost: 'Lost the place. Go back to this view',
   turned: 'Turn the phone back the way it was',
@@ -64,6 +65,7 @@ function onVideoFrame() {
   const t = performance.now();
   if (last) ms.frame.push(t - last);
   last = t;
+  if (!begun) return;
   const vw = view.videoWidth, vh = view.videoHeight;
   if (!vw) return;
   if (frame && (vw > vh) !== (frame.w > frame.h)) { if (!turned) { turned = true; look(); } return; }
@@ -142,6 +144,27 @@ function showView() {
   if (v) $('last').getContext('2d').drawImage(v.cv, 0, 0);
 }
 
+/** the camera's picture to line up: at first, and again after Start over, which gives up
+ *  the scan whatever state it is in, so it waits for neither a frame nor a worker */
+function lineUp() {
+  if (workers) for (const k of Object.values(workers)) k.terminate();
+  for (const picture of [best, ...grabs.values()]) if (picture) picture.then((b) => b && b.close());
+  grabs.clear(); sent.clear(); cloud.clear();
+  begun = busy = waiting = want = turned = everTracked = cameraOn = false;
+  state = 'init'; pose = best = nearest = null;
+  segment = lost = found = keyframes = share = soft = encoding.n = gaps.length = 0;
+  photos = []; views = [];
+  drawCorners(null);
+  look();
+}
+
+function begin() {
+  frame = null;   // the next one starts the workers, whichever way the phone is held now
+  begun = true;
+  lockExposure(stream.getVideoTracks()[0]).catch(() => {});
+  look();
+}
+
 function startWorkers(w, h) {
   frame = { w, h, f: 0.8 * EDGE };
   const mk = (role, extra, transfer) => {
@@ -202,19 +225,20 @@ const on = {
 function look() {
   const tracking = state === 'tracking';
   view.style.opacity = done ? 0 : (!tracking || cameraOn) ? 1 : 0.12;
-  $('cloud').style.opacity = done ? (preview ? 0 : making ? 0.35 : 1) : cameraOn ? 0 : 1;
+  $('cloud').style.opacity = done ? (preview ? 0 : making ? 0.35 : 1) : cameraOn || !begun ? 0 : 1;
   $('first').hidden = !preview;
   $('numbers').hidden = !$('first').hidden;
   $('photos').hidden = !photos.length || done;
   $('making').hidden = !making;
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
-  $('camera').hidden = done;
+  $('begin').hidden = begun;
+  $('camera').hidden = $('stop').hidden = !begun || done;
   $('fly').hidden = !done || making || !path || !!flown;
   $('improve').hidden = !preview || making || preview.improved();
   $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
-  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
 }
 
 function drawCorners(corners) {
@@ -272,9 +296,15 @@ function progress(step, share) {
 /** seconds a photograph took the last time on this device */
 const known = () => Number(localStorage.getItem('splat.wait'));
 
+/** 80 s are about 2 minutes, not one */
+function inWords(s) {
+  const minutes = Math.round(s / 60 + 0.25);
+  return s < 40 ? 'less than a minute' : minutes < 2 ? 'about a minute' : `about ${minutes} minutes`;
+}
+
 function clock(now) {
-  const s = Math.max(0, now - wait.from) / 1000, about = 5 * Math.ceil(wait.all / 5);
-  $('time').textContent = s < about ? `${Math.floor(s)} s of about ${about} s` : `${Math.floor(s)} s`;
+  const s = Math.max(0, now - wait.from) / 1000;
+  $('time').textContent = `${Math.floor(s)} s${wait.all ? ` · ${inWords(Math.max(wait.all, s))}` : ''}`;
   $('bar').style.transform = `scaleX(${wait.all ? Math.min(0.97, s / wait.all) : wait.share})`;
 }
 
@@ -313,7 +343,6 @@ async function finish() {
   done = true;
   stream.getTracks().forEach((t) => t.stop());
   drawCorners(null);
-  $('stop').hidden = true;
   $('copy').hidden = !NUMBERS;
   cameraOn = false;
   if (!cloud.count) { look(); return; }
@@ -488,11 +517,10 @@ async function start() {
   view.srcObject = stream;
   await view.play().catch(() => {});
   if (!view.requestVideoFrameCallback) throw new Error('this browser has no requestVideoFrameCallback');
-  setTimeout(() => lockExposure(stream.getVideoTracks()[0]).catch(() => {}), 1200);
   if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
   $('start').hidden = true;
   $('bottom').hidden = false;
-  look();
+  lineUp();
   view.requestVideoFrameCallback(onVideoFrame);
   if (NUMBERS) setInterval(() => { $('numbers').textContent = numbers(); }, 500);
 }
@@ -512,7 +540,8 @@ $('go').addEventListener('click', async () => {
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('fly').addEventListener('click', fly);
 $('improve').addEventListener('click', improve);
-$('again').addEventListener('click', () => workers.track.postMessage({ type: 'restart' }));
+$('begin').addEventListener('click', begin);
+$('again').addEventListener('click', lineUp);
 $('stop').addEventListener('click', finish);
 $('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
 $('copy').addEventListener('click', async () => {
