@@ -29,6 +29,13 @@
   .btn { font: inherit; color: var(--paper); background: rgba(20, 26, 26, .9); border: 1px solid #2c3636; border-radius: 10px; padding: 12px 18px; white-space: nowrap; }
   a.btn { text-decoration: none; }
   .btn-accent { background: var(--accent); color: #06201d; border-color: var(--accent); font-weight: 600; }
+  #making { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(300px, 80vw); padding: 16px 18px; border-radius: 14px;
+    background: rgba(7, 9, 9, .82); text-align: center; pointer-events: none; }
+  #making b { display: block; font-size: 17px; }
+  #making span { color: var(--dim); }
+  .bar { height: 6px; margin-top: 12px; border-radius: 3px; background: #2c3636; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 100%; border-radius: 3px; background: var(--accent); transform-origin: left; transition: transform .4s; animation: alive 1.2s ease-in-out infinite alternate; }
+  @keyframes alive { to { opacity: .55; } }
   .card { position: fixed; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(7, 9, 9, .92); }
   .card > div { max-width: 460px; }
   .card h1 { font-size: 20px; margin: 0 0 8px; }
@@ -43,9 +50,11 @@
 <canvas id="corners"></canvas>
 <canvas id="last" hidden></canvas>
 <div class="top"><div id="say"></div><div id="photos" hidden></div><div id="err2"></div><div id="numbers"></div></div>
+<div id="making" role="status" hidden><b>Making the preview</b><span id="step"></span><div class="bar"><i id="bar"></i></div></div>
 <div class="bottom" id="bottom" hidden>
   <a class="btn back" id="leave" href="index.html" hidden>Back</a>
   <button class="btn" id="camera">Camera</button>
+  <button class="btn" id="fly" hidden>Fly around</button>
   <button class="btn" id="again" hidden>Start over</button>
   <button class="btn btn-accent" id="stop">Done</button>
   <button class="btn" id="copy" hidden>Copy numbers</button>
@@ -56,7 +65,7 @@
   <div>
     <h1>Scan a place</h1>
     <p>The place builds up as points on the screen while you walk, and the phone takes the photos by itself.
-      Orange has no photo from where you are yet: keep it in view until it turns. Start by moving sideways, slowly, and keep moving: turning on the spot shows it nothing new. If it loses the place, point back at something it has already seen. After Done you can turn around a rough preview. <span id="where">The real splat is then made from the photos right here on the phone, and nothing is uploaded.</span></p>
+      Orange has no photo from where you are yet: keep it in view until it turns. Start by moving sideways, slowly, and keep moving: turning on the spot shows it nothing new. If it loses the place, point back at something it has already seen. After Done it makes a rough preview and flies you through it. <span id="where">The real splat is then made from the photos right here on the phone, and nothing is uploaded.</span></p>
     <button class="btn btn-accent" id="go">Start camera</button>
     <a class="btn back" href="index.html">Back</a>
     <p id="err" style="color: #f2a03f; margin-top: 14px"></p>

@@ -38,6 +38,8 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
       const { width: w, height: h } = canvas;
       session.view.setCamera({ R, t, f: frame.f * Math.max(w / frame.w, h / frame.h), cx: w / 2, cy: h / 2, w, h });
     },
+    /** how much of the training is done, 0..1 */
+    trained: () => session.trainer.iter / iters,
     stop() { session.dispose(); },
   };
 }

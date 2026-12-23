@@ -27,7 +27,8 @@ const presetSpaceIds = () => new Set([...PRESETS.map((p) => p.spaceId).filter(Bo
 // dead zone by the time renderAccount() reads it (it threw on live, 2026-09-16)
 const USER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" class="ai">' +
   '<circle cx="12" cy="8" r="3.4"/><path d="M4.8 20c.6-3.6 3.6-5.6 7.2-5.6s6.6 2 7.2 5.6"/></svg>';
-import { Viewport, camCentre, quatFromR, quatToR, qslerp } from './viewport.js';
+import { Viewport, camCentre } from './viewport.js';
+import { flight } from './flight.js';
 import { Developer, fitRect } from './develop.js';
 import { Chart } from './chart.js';
 import { bmp, readyBmp, sizedUrl } from './img.js';
@@ -5108,117 +5109,18 @@ let lastPulse = 0;
 let lastLoopT = performance.now();
 
 // ── done-state intro: glide along the capture path until the user acts ──────
-// rotation interpolation: quaternions of the SOLVED camera matrices, so the
-// replay carries the photographer's true roll (an orbit camera cannot)
 function startTour(fromNearest = false) {
-  let cams = S.scene ? S.scene.cams.filter((c) => c.R) : [];
-  if (cams.length < 2) return;
-
-  // ---- a stable path needs stable NODES first ----
-  // 1) collapse co-located cameras (a pano rig contributes six orientations
-  //    at one position — flying "through" them whips the view around)
-  const centres = cams.map(camCentre);
-  const gaps = [];
-  for (let i = 1; i < centres.length; i++) {
-    const d = Math.hypot(...[0, 1, 2].map((c) => centres[i][c] - centres[i - 1][c]));
-    if (d > 1e-9) gaps.push(d);
-  }
-  gaps.sort((a, b) => a - b);
-  const medGap = gaps[gaps.length >> 1] || 1e-3;
-  const dedup = [];
-  for (let i = 0; i < cams.length; i++) {
-    const last = dedup[dedup.length - 1];
-    if (!last || Math.hypot(...[0, 1, 2].map((c) => centres[i][c] - camCentre(last)[c])) > 0.15 * medGap) {
-      dedup.push(cams[i]);
-    }
-  }
-  // 2) never spline across a real break in the capture (a second walk, a
-  //    registration gap): split into segments, fly the longest one
-  const segs = [[dedup[0]]];
-  for (let i = 1; i < dedup.length; i++) {
-    const a = camCentre(dedup[i - 1]), b = camCentre(dedup[i]);
-    const d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-    if (d > 4 * medGap) segs.push([]);
-    segs[segs.length - 1].push(dedup[i]);
-  }
-  cams = segs.reduce((best, s) => (s.length > best.length ? s : best), []);
-  const n = cams.length;
-  if (n < 2) return;
-
-  // pre-smooth positions over ±3 neighbours — a handheld capture path is
-  // jittery, and a spline through jitter is jittery too
-  const raw = cams.map(camCentre);
-  const smooth3 = (arr) => arr.map((_, i) => {
-    const acc = [0, 0, 0];
-    let w = 0;
-    for (let k = -3; k <= 3; k++) {
-      const j = clamp(i + k, 0, arr.length - 1);
-      const wt = 4 - Math.abs(k);
-      for (let c = 0; c < 3; c++) acc[c] += arr[j][c] * wt;
-      w += wt;
-    }
-    return [acc[0] / w, acc[1] / w, acc[2] / w];
-  });
-  const pts = smooth3(raw);
-
-  // true rotations, sign-aligned then lightly smoothed towards the midpoint
-  // of the neighbours — handheld roll jitter, not the roll itself, goes away
-  const qs = cams.map((c) => quatFromR(c.R));
-  for (let i = 1; i < qs.length; i++) {
-    if (qs[i - 1][0] * qs[i][0] + qs[i - 1][1] * qs[i][1] + qs[i - 1][2] * qs[i][2] + qs[i - 1][3] * qs[i][3] < 0) {
-      qs[i] = qs[i].map((v) => -v);
-    }
-  }
-  // two smoothing passes: handheld roll/aim jitter goes, deliberate turns stay
-  let sq = qs;
-  for (let pass = 0; pass < 2; pass++) {
-    sq = sq.map((q, i) => {
-      if (i === 0 || i === sq.length - 1) return q;
-      return qslerp(q, qslerp(sq[i - 1], sq[i + 1], 0.5), 0.5);
-    });
-  }
-
-  // Catmull-Rom, densely resampled into an arc-length table: playback walks
-  // the table at EXACTLY constant velocity, whatever the gap sizes
-  const P = (k) => pts[clamp(k, 0, n - 1)];
-  const cr = (i, f) => {
-    const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
-    const t2 = f * f, t3 = t2 * f;
-    return [0, 1, 2].map((k) => 0.5 * ((2 * p1[k]) + (-p0[k] + p2[k]) * f +
-      (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 +
-      (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3));
-  };
-  const samples = [], us = [], cum = [0];
-  const SUB = 8;
-  for (let i = 0; i < n - 1; i++) {
-    for (let k = 0; k < SUB; k++) { samples.push(cr(i, k / SUB)); us.push(i + k / SUB); }
-  }
-  samples.push(cr(n - 2, 1)); us.push(n - 1);
-  for (let k = 1; k < samples.length; k++) {
-    const a = samples[k - 1], b = samples[k];
-    cum.push(cum[k - 1] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
-  }
-  const total = cum[cum.length - 1] || 1e-6;
-  const duration = clamp(1.4 * n, 10, 30);   // one full pass, 30 s at most
-
-  S.tour = { cams, sq, samples, us, cum, total, speed: total / duration, s: 0, k: 0, dir: 1, pd: [] };
-
+  const T = flight(S.scene ? S.scene.cams.filter((c) => c.R) : []);
+  if (!T) return;
+  S.tour = T;
+  T.pd = [];
   // ALWAYS pick up from wherever the view is — the intro starts at the
   // landing pose (the first camera), replay from wherever the user flew to;
   // either way, no jump-cut into the path
-  {
-    const { fwd } = vp._basis();
-    const eye = [vp.target[0] - fwd[0] * vp.dist, vp.target[1] - fwd[1] * vp.dist, vp.target[2] - fwd[2] * vp.dist];
-    let best = 0, bd = Infinity;
-    samples.forEach((p, k) => {
-      const dd = (p[0] - eye[0]) ** 2 + (p[1] - eye[1]) ** 2 + (p[2] - eye[2]) ** 2;
-      if (dd < bd) { bd = dd; best = k; }
-    });
-    S.tour.s = cum[best];
-    S.tour.k = Math.min(best, cum.length - 2);
-    // heading outward from a path end plays the return leg first
-    if (!fromNearest && S.tour.s > total * 0.5) S.tour.dir = -1;
-  }
+  const { fwd } = vp._basis();
+  T.from([0, 1, 2].map((c) => vp.target[c] - fwd[c] * vp.dist));
+  // heading outward from a path end plays the return leg first
+  if (!fromNearest && T.s > T.total * 0.5) T.dir = -1;
 }
 
 function stopTour() {
@@ -5234,34 +5136,13 @@ function tourStep(dt) {
   if (S.state !== 'done' || S.atFrame >= 0 || S.picking || !$('details').hidden) return;
   if (S.keys.size) { stopTour(); return; }   // flying takes over
 
-  T.s += dt * T.speed * T.dir;               // constant velocity, ping-pong
-  if (T.s >= T.total) { T.s = T.total; T.dir = -1; }
-  if (T.s <= 0) { T.s = 0; T.dir = 1; }
-  while (T.k < T.cum.length - 2 && T.cum[T.k + 1] < T.s) T.k++;
-  while (T.k > 0 && T.cum[T.k] > T.s) T.k--;
-
-  const span = Math.max(1e-9, T.cum[T.k + 1] - T.cum[T.k]);
-  const a = (T.s - T.cum[T.k]) / span;
-  const A = T.samples[T.k], B = T.samples[T.k + 1];
-  const pos = [A[0] + (B[0] - A[0]) * a, A[1] + (B[1] - A[1]) * a, A[2] + (B[2] - A[2]) * a];
-  const u = T.us[T.k] + (T.us[T.k + 1] - T.us[T.k]) * a;
-  const i = clamp(Math.floor(u), 0, T.cams.length - 2);
-  const f = u - i;
-
   // the TRUE pose, roll included, rendered via the viewport's pose override
-  const Rq = quatToR(qslerp(T.sq[i], T.sq[i + 1], f));
-  vp.pose = {
-    R: Rq,
-    t: [
-      -(Rq[0] * pos[0] + Rq[1] * pos[1] + Rq[2] * pos[2]),
-      -(Rq[3] * pos[0] + Rq[4] * pos[1] + Rq[5] * pos[2]),
-      -(Rq[6] * pos[0] + Rq[7] * pos[1] + Rq[8] * pos[2]),
-    ],
-  };
+  const { R, t, pos, i, f } = T.step(dt);
+  vp.pose = { R, t };
 
   // keep the orbit tracking underneath (minus roll) so any user takeover
   // continues seamlessly from here
-  const fwd = [Rq[6], Rq[7], Rq[8]];
+  const fwd = [R[6], R[7], R[8]];
   const da = (T.pd[i] ??= vp._pivotDist(T.cams[i]));
   const db = (T.pd[i + 1] ??= vp._pivotDist(T.cams[i + 1]));
   const d = da + (db - da) * f;

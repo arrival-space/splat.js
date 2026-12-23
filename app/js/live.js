@@ -1,15 +1,17 @@
 // live.js — the live scan screen (live.html; docs/plan-live-capture-2026-12-03.md,
 // phase 2, first step): the place builds up as points, seen from the phone,
 // while the camera walks. It takes its own photographs; what they do not show from
-// here yet is orange, and after Done what they lack from anywhere on the walk. Then a
-// first splat from the scan itself can be turned around (preview.js), the photographs
-// are kept on the device (store.js), and the app makes the real one when asked to.
+// here yet is orange, and after Done what they lack from anywhere on the walk. Then the
+// photographs are kept on the device (store.js), a first splat is made from the scan itself
+// (preview.js) and flown through along the walk, and the app makes the real one when asked to.
 //
 // This page reads the camera and draws; live_worker.js does the rest.
 import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
 import { saveLastCapture } from './store.js';
 import { startPreview } from './preview.js';
+import { flight } from './flight.js';
+import { camCentre } from './viewport.js';
 import { readHandoff, leaveHandoff } from './handoff.js';
 import { phoneSide } from './relay.js';
 
@@ -38,8 +40,10 @@ const grabs = new Map();          // frame id -> its full picture, on its way
 let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much of it is covered
 const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, done = false;
-let review = null;                // after Done: { R, pivot, up, yaw, pitch, dist }
-let preview = null, sharpening = false;   // the first splat (preview.js), while it is up · it is still being trained
+let making = 0;                   // after Done, until the first splat is trained: how far it is, 0..1
+let path = null, flown = 0;       // the camera on the walk's own path (flight.js) · when it last moved, 0: it stands
+let review = null;                // turned by hand: { R, pivot, up, yaw, pitch, dist }
+let preview = null;               // the first splat (preview.js), while it is up
 let computer = null, kept = null;  // sends to the computer whose QR code was read (relay.js) · the photographs as stored
 let settled = null;               // resolves the wait in finish()
 
@@ -197,14 +201,17 @@ const on = {
 function look() {
   const tracking = state === 'tracking';
   view.style.opacity = done ? 0 : (!tracking || cameraOn) ? 1 : 0.12;
-  $('cloud').style.opacity = done ? (preview && !cameraOn ? 0 : 1) : cameraOn ? 0 : 1;
+  $('cloud').style.opacity = done ? (preview && !cameraOn ? 0 : making ? 0.35 : 1) : cameraOn ? 0 : 1;
   $('first').hidden = !preview || cameraOn;
   $('numbers').hidden = !$('first').hidden;
-  $('photos').hidden = !photos.length;
-  $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
+  $('photos').hidden = !photos.length || !!making;
+  $('making').hidden = !making;
+  $('camera').hidden = done && (!preview || !!making);
+  $('fly').hidden = !done || !!making || !path || !!flown;
+  $('photos').textContent = `${photos.length} photos${done && preview && !cameraOn ? '' : ` · ${Math.round(100 * share)} % done`}`;
   $('camera').textContent = done ? (cameraOn ? 'Preview' : 'Points') : cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
-  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : preview && !cameraOn ? (sharpening ? 'Rough preview, getting sharper' : 'Rough preview') : 'Orange: not photographed from everywhere you walked') : SAY[turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : making ? '' : preview && !cameraOn ? 'Rough preview. Drag to look around' : 'Orange: not photographed from everywhere you walked') : SAY[turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
 }
 
 function drawCorners(corners) {
@@ -230,9 +237,11 @@ function numbers() {
 function paint(now) {
   requestAnimationFrame(paint);
   if (!frame) return;
+  if (making && preview) progress('Getting sharper', 0.3 + 0.7 * preview.trained());
+  if (flown) { pose = path.step(Math.min(0.1, (now - flown) / 1000)); flown = now; }
   const p = review ? orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist) : pose;
   if (preview && !cameraOn) {   // drawn when the view moves; while it is trained it refreshes itself
-    const at = JSON.stringify([review, innerWidth, innerHeight]);
+    const at = JSON.stringify([p, innerWidth, innerHeight]);
     if (at !== preview.at) { preview.at = at; preview.look(p); }
   } else cloud.draw(p, frame, now);
 }
@@ -245,19 +254,42 @@ function resize() {
   $('first').width = innerWidth; $('first').height = innerHeight;   // splats do not get better from more pixels
 }
 
-// ---- after Done: look at it from anywhere ----
+// ---- after Done: the first splat is made, then flown through ----
+
+function progress(step, share) {
+  making = share;
+  $('step').textContent = `${step} · ${Math.round(100 * share)} %`;
+  $('bar').style.transform = `scaleX(${share})`;
+}
+
+/** along the walk, from the point of it nearest to here */
+function fly() {
+  const { R, t } = review ? orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist) : pose;
+  path.from(camCentre({ R, t }));
+  review = null;
+  flown = performance.now();
+  look();
+}
+
+/** nothing more is coming: the splat, or without one the points, to look at */
+function made() {
+  making = 0;
+  if (path) fly();
+  else { review = around(pose); look(); }
+}
 
 async function finish() {
   done = true;
   stream.getTracks().forEach((t) => t.stop());
   drawCorners(null);
-  $('camera').hidden = $('stop').hidden = true;
+  $('stop').hidden = true;
   $('leave').hidden = false;
   $('copy').hidden = !NUMBERS;
+  cameraOn = false;
+  if (!cloud.count) { look(); return; }
+  progress('Adjusting the cameras', 0.02);
+  toStart();
   look();
-  if (!cloud.count) return;
-  // from where the phone is, turning about what it looks at
-  review = around(pose || cloud.poses[cloud.poses.length - 1]);
   // the scan's last adjustment, and with it where each photograph was taken
   const waiting = new Promise((r) => { settled = r; });
   workers.track.postMessage({ type: 'end' });
@@ -269,15 +301,30 @@ async function finish() {
     frameNow = { ...frame, k1: m.lens.k1, k2: m.lens.k2 };
     const by = new Map(m.photos.map((p) => [p.id, p]));
     for (const p of photos) { const q = by.get(p.id); if (q) p.pose = { R: q.R, t: q.t }; }
+    toStart();
   }
+  progress('Saving the photos', 0.1);
   for (let i = 0; i < 50 && photos.some((p) => !p.blob); i++) await new Promise((r) => setTimeout(r, 100));   // the last are being encoded
-  if (!await keepPhotos()) return;
-  try {
-    await first(frameNow);
+  const use = await keepPhotos() ? photos.filter((p) => p.blob && p.pose) : [];
+  if (use.length < ENOUGH) { made(); return; }
+  progress('Loading the photos', 0.2);
+  try {   // the first splat, from the scan's own cameras and points
+    preview = await startPreview($('first'), { photos: use.map((q) => ({ blob: q.blob, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
+      onDone: made,
+      onLost: () => { preview = null; if (making) made(); else look(); },
+    });
+    look();
   } catch (e) {   // no WebGPU, no memory: the points stay
     console.error('preview', e);
     $('err2').textContent = `No preview here: ${e && e.message}`;
+    made();
   }
+}
+
+/** the view stands where the walk began until there is something to fly through */
+function toStart() {
+  path = flight(cloud.poses);
+  pose = path ? path.step(0) : cloud.poses[0];
 }
 
 /** the view from a pose, to be turned about the middle of what it sees */
@@ -292,21 +339,6 @@ function around({ R, t }) {
   }
   const dist = middle(deep) || 1;
   return { R, pivot: [0, 1, 2].map((k) => R[6 + k] * dist - (R[k] * t[0] + R[3 + k] * t[1] + R[6 + k] * t[2])), up: up.map((v) => v / n), yaw: 0, pitch: 0, dist };
-}
-
-/** the first splat, from the scan's own cameras and points */
-async function first(frameNow) {
-  const use = photos.filter((p) => p.blob && p.pose);
-  if (use.length < ENOUGH) return;
-  sharpening = true;
-  const p = await startPreview($('first'), { photos: use.map((q) => ({ blob: q.blob, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
-    onDone: () => { sharpening = false; look(); },
-    onLost: () => { preview = null; look(); },
-  });
-  preview = p;
-  cameraOn = false;
-  $('camera').hidden = false;
-  look();
 }
 
 /** the photographs into the app's "last capture", where app.js (?capture=1) takes them from */
@@ -377,6 +409,13 @@ async function toComputer() {
   $('splat').disabled = false;
 }
 
+/** by hand from here on, from where the flight is */
+function turnable() {
+  if (!done || making || !cloud.count) return false;
+  if (!review) { review = around(pose); flown = 0; look(); }
+  return true;
+}
+
 function dragging() {
   const held = new Map();
   let spread = 0;
@@ -387,7 +426,7 @@ function dragging() {
   cv.addEventListener('pointercancel', up);
   cv.addEventListener('pointermove', (e) => {
     const was = held.get(e.pointerId);
-    if (!was || !review) return;
+    if (!was || !turnable()) return;
     held.set(e.pointerId, [e.clientX, e.clientY]);
     if (held.size === 1) {
       review.yaw += (e.clientX - was[0]) * 0.006;
@@ -398,7 +437,7 @@ function dragging() {
       spread = d;
     }
   });
-  cv.addEventListener('wheel', (e) => { if (review) review.dist *= Math.exp(e.deltaY * 0.001); }, { passive: true });
+  cv.addEventListener('wheel', (e) => { if (turnable()) review.dist *= Math.exp(e.deltaY * 0.001); }, { passive: true });
 }
 
 // ---- start ----
@@ -433,6 +472,7 @@ $('go').addEventListener('click', async () => {
   }
 });
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
+$('fly').addEventListener('click', fly);
 $('again').addEventListener('click', () => workers.track.postMessage({ type: 'restart' }));
 $('stop').addEventListener('click', finish);
 $('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
