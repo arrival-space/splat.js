@@ -6,16 +6,20 @@
 // first step on, so it sharpens while the camera flies.
 import { createSession, undistortFrames } from '../../src/index.js';
 
+// A third of the time of 480 px and 120k splats on a slow GPU, only the finest texture is softer.
+// Fewer steps instead smear it.
+const EDGE = 240, POINTS = 13000, SPLATS = 40000;   // the pictures' long edge · the scan's points used · splats to begin with
+
 /** photos: [{ blob, R, t }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
  *  cameras' focal length and lens distortion are given in. Draws into `canvas` (WebGPU).
  *  Resolves when there is something to see. */
 export async function startPreview(canvas, { photos, points, frame }, { iters = 3000, onDone = () => {}, onLost = () => {} } = {}) {
-  const long = Math.max(frame.w, frame.h);
+  if (points.length > POINTS) points = Array.from({ length: POINTS }, (_, i) => points[Math.floor(i * points.length / POINTS)]);
   const session = createSession({
-    maxIters: iters, holdout: -1, refineEvery: 500, initTarget: 60000, lowMem: true,
+    maxIters: iters, holdout: -1, refineEvery: 500, initTarget: SPLATS, lowMem: true,
     gpuChunkMs: 100, fenceRing: 2,   // the camera flies meanwhile
     maxViewW: canvas.width, maxViewH: canvas.height,
-    frames: { trainMaxDim: long, featMaxDim: long },
+    frames: { trainMaxDim: EDGE, featMaxDim: EDGE },
     trainer: { shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.05, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25 },
   });
   session.on('log', (m) => console.log('[preview]', m));
