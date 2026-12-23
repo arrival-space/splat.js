@@ -37,7 +37,8 @@
   #making b { display: block; font-size: 17px; }
   #making span { color: var(--dim); }
   #making.up { top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); width: min(300px, 100vw - 112px); padding: 0; background: none; }
-  #making.up b { display: none; }
+  #making #time { color: var(--paper); font-variant-numeric: tabular-nums; }
+  #making.up b, #making.up #time { display: none; }
   #making.up span { color: var(--paper); font-weight: 600; }
   #making.up .bar { height: 3px; margin-top: 4px; }
   .bar { height: 6px; margin-top: 12px; border-radius: 3px; background: #2c3636; overflow: hidden; }
@@ -57,7 +58,7 @@
 <canvas id="corners"></canvas>
 <canvas id="last" hidden></canvas>
 <div class="top"><div id="say"></div><button class="btn" id="improve" hidden>Keep improving</button><div id="photos" hidden></div><div id="err2"></div><div id="numbers"></div></div>
-<div id="making" role="status" hidden><b>Making the preview</b><span id="step"></span><div class="bar"><i id="bar"></i></div></div>
+<div id="making" role="status" hidden><b>Making the preview</b><span id="step"></span><div class="bar"><i id="bar"></i></div><span id="time"></span></div>
 <div class="bottom" id="bottom" hidden>
   <button class="btn" id="camera">Camera</button>
   <button class="btn" id="fly" hidden>Fly around</button>

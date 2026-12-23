@@ -26,8 +26,8 @@ export function fit(canvas) {
 
 /** photos: [{ blob, R, t }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
  *  cameras' focal length and lens distortion are given in. Draws into `canvas` (WebGPU).
- *  Resolves when there is something to see; onStep(what, share) until then, onDone after
- *  either half. */
+ *  Resolves when there is something to see; onStep(what, share of that time gone by) until
+ *  then, onDone after either half. */
 export async function startPreview(canvas, { photos, points, frame }, { iters = 3000, onStep = () => {}, onDone = () => {}, onLost = () => {} } = {}) {
   const long = Math.max(frame.w, frame.h);
   const session = createSession({
@@ -39,8 +39,9 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
   });
   session.on('log', (m) => console.log('[preview]', m));
   session.on('stage', ({ stage, done, total }) => {
-    if (stage === 'features') onStep('Comparing the photos', 0.5 * done / total);
-    if (stage === 'register') onStep('Placing the photos', 0.6);
+    // the shares as measured: 25 to 93 photographs, two scans, two GPUs
+    if (stage === 'features') onStep('Comparing the photos', 0.15 + 0.3 * done / total);
+    if (stage === 'register') onStep('Placing the photos', 0.57);
   });
   session.on('event', (e) => { if (e.kind === 'train-complete') onDone(); if (e.kind === 'device-lost') onLost(); });
   let cams, f;

@@ -40,7 +40,8 @@ const grabs = new Map();          // frame id -> its full picture, on its way
 let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much of it is covered
 const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, done = false;
-let making = 0, trainFrom = 0.5;  // while the first splat is made or improved: how far it is, 0..1 · where in that the training begins
+let making = false;               // the first splat is being made or improved
+const wait = { from: 0, share: 0, all: 0 };  // until there is something to see: since when · how far it is, 0..1 · seconds in all, 0 until that can be told
 let path = null, flown = 0;       // the camera on the walk's own path (flight.js) · when it last moved, 0: it stands
 let review = null;                // turned by hand: { R, pivot, up, yaw, pitch, dist }
 let preview = null;               // the first splat (preview.js), while it is up
@@ -208,8 +209,8 @@ function look() {
   $('making').hidden = !making;
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
   $('camera').hidden = done;
-  $('fly').hidden = !done || !!making || !path || !!flown;
-  $('improve').hidden = !preview || !!making || preview.improved();
+  $('fly').hidden = !done || making || !path || !!flown;
+  $('improve').hidden = !preview || making || preview.improved();
   $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
@@ -239,7 +240,8 @@ function numbers() {
 function paint(now) {
   requestAnimationFrame(paint);
   if (!frame) return;
-  if (making && preview) progress('Getting sharper', trainFrom + (1 - trainFrom) * preview.trained());
+  if (making && preview) sharper();
+  else if (making) clock(now);
   if (flown) { pose = path.step(Math.min(0.1, (now - flown) / 1000)); flown = now; }
   const p = review ? orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist) : pose;
   if (preview) {   // drawn when the view moves; while it is trained it refreshes itself
@@ -258,9 +260,27 @@ function resize() {
 
 // ---- after Done: the first splat is made, then flown through ----
 
+/** before there is something to see: what is being done, and the share of that time gone by */
 function progress(step, share) {
-  making = share;
-  $('step').textContent = `${step} · ${Math.round(100 * share)} %`;
+  making = true;
+  $('step').textContent = step;
+  wait.share = Math.max(wait.share, share);
+  // the first scan on a device: from its own pace, as soon as that shows
+  if (!known() && wait.share >= 0.35) wait.all = Math.max(wait.all, (performance.now() - wait.from) / 1000 / wait.share);
+}
+
+/** seconds a photograph took the last time on this device */
+const known = () => Number(localStorage.getItem('splat.wait'));
+
+function clock(now) {
+  const s = Math.max(0, now - wait.from) / 1000, about = 5 * Math.ceil(wait.all / 5);
+  $('time').textContent = s < about ? `${Math.floor(s)} s of about ${about} s` : `${Math.floor(s)} s`;
+  $('bar').style.transform = `scaleX(${wait.all ? Math.min(0.97, s / wait.all) : wait.share})`;
+}
+
+function sharper() {
+  const share = preview.trained();
+  $('step').textContent = `Getting sharper · ${Math.round(100 * share)} %`;
   $('bar').style.transform = `scaleX(${share})`;
 }
 
@@ -275,7 +295,7 @@ function fly() {
 
 /** nothing more is coming: the splat, or without one the points, to look at */
 function made() {
-  making = 0;
+  making = false;
   if (preview) preview.at = null;   // drawn once more, now that it is done
   if (path && !review) fly();
   else look();
@@ -284,8 +304,7 @@ function made() {
 /** the preview trained on, seen from where the view is now */
 function improve() {
   flown = 0;
-  trainFrom = 0.01;
-  progress('Getting sharper', trainFrom);
+  making = true;
   preview.improve();
   look();
 }
@@ -298,6 +317,8 @@ async function finish() {
   $('copy').hidden = !NUMBERS;
   cameraOn = false;
   if (!cloud.count) { look(); return; }
+  wait.from = performance.now();
+  wait.all = known() * photos.length;
   progress('Adjusting the cameras', 0.02);
   toStart();
   look();
@@ -314,17 +335,18 @@ async function finish() {
     for (const p of photos) { const q = by.get(p.id); if (q) p.pose = { R: q.R, t: q.t }; }
     toStart();
   }
-  progress('Saving the photos', 0.1);
+  progress('Saving the photos', 0.07);
   for (let i = 0; i < 50 && photos.some((p) => !p.blob); i++) await new Promise((r) => setTimeout(r, 100));   // the last are being encoded
   const use = await keepPhotos() ? photos.filter((p) => p.blob && p.pose) : [];
   if (use.length < ENOUGH) { made(); return; }
-  progress('Loading the photos', 0.2);
+  progress('Loading the photos', 0.1);
   try {   // the first splat, from the scan's own cameras and points
     preview = await startPreview($('first'), { photos: use.map((q) => ({ blob: q.blob, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
-      onStep: (step, share) => progress(step, 0.2 + 0.3 * share),
+      onStep: (step, share) => progress(step, 0.1 + 0.9 * share),
       onDone: made,
       onLost: () => { preview = null; if (making) made(); else look(); },
     });
+    localStorage.setItem('splat.wait', (performance.now() - wait.from) / 1000 / use.length);
     toStart(preview.cams);
     look();
   } catch (e) {   // no WebGPU, no memory: the points stay
