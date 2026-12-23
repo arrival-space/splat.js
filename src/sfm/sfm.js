@@ -68,6 +68,7 @@ export const SOLVE_TIERS = {
 };
 export const solveTierOpts = (name) => ({ ...(SOLVE_TIERS[name] || SOLVE_TIERS.standard) });
 
+const LARGE = 120;   // photographs: from here on a solve goes about it differently (scratchRun, fewTracks)
 const asFloats = (gray) => (gray instanceof Uint8Array ? Float32Array.from(gray, (v) => v / 255) : gray);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -126,12 +127,13 @@ function buildPairs(n, profile = 'walk') {
 // in capture order. A set's cost then grows with its size, not with the square of it, and a place
 // seen again an hour later is found. MEASURED 2026-12-23, share of the useful pairs among all
 // (they carry 99 % of the matches): a museum walk of 300 photos 99 %, truck 94 %.
-const SHARE = 3, PARTNERS = 60, NEXT = 5;
+const SHARE = 3, NEXT = 5;
 function likelyPairs(n, all, shared) {
   const by = Array.from({ length: n }, () => []);
   all.forEach(([i, j], k) => { if (shared[k] >= SHARE) { by[i].push(k); by[j].push(k); } });
+  const partners = Math.max(30, Math.min(60, 20000 / n));   // half of them place truck and train as exactly
   const take = new Uint8Array(all.length);
-  for (const list of by) for (const k of list.sort((a, b) => shared[b] - shared[a] || a - b).slice(0, PARTNERS)) take[k] = 1;
+  for (const list of by) for (const k of list.sort((a, b) => shared[b] - shared[a] || a - b).slice(0, partners)) take[k] = 1;
   return all.filter(([i, j], k) => take[k] || j - i <= NEXT);
 }
 
@@ -207,7 +209,7 @@ function refineObsLK(images, feats, tracks, poses, vlog) {
     refMean /= P * P;
 
     for (const o of sorted) {
-      if (o === ref) continue;
+      if (o === ref || o.fine) continue;
       tried++;
       const im = images[o.img];
       const x0 = feats[o.img].x[o.feat], y0 = feats[o.img].y[o.feat];
@@ -243,6 +245,7 @@ function refineObsLK(images, feats, tracks, poses, vlog) {
         feats[o.img].y[o.feat] = y0 + v;
         refined++;
       } else rejected++;
+      o.fine = true;   // settled, or it never does
     }
   }
   vlog(`subpixel LK refine: ${refined}/${tried} obs refined (${rejected} rejected) ` +
@@ -892,7 +895,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     // The first pass records each track's detected length; every pass truncates back to it.
     for (const tr of tracks) {
       if (tr.n0 == null) tr.n0 = tr.obs.length; else if (tr.obs.length > tr.n0) tr.obs.length = tr.n0;
-      tr.X = null; for (const o of tr.obs) o.ok = true;
+      tr.X = null; for (const o of tr.obs) { o.ok = true; o.fine = false; }
     }
 
     const obsNorm = (o) => [feats[o.img].xn[o.feat], feats[o.img].yn[o.feat]];
@@ -1427,12 +1430,13 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         if (nTri > o.maxPoints) stride = Math.ceil(nTri / o.maxPoints);
       }
       let ti = 0;
-      for (const tr of tracks) {
+      const few = n > LARGE ? fewSightings(o.maxPoints > 0 ? 3 : 10) : null;   // Map: point -> its sightings to use
+      for (const tr of few ? few.keys() : tracks) {
         if (!tr.X) continue;
-        if (stride > 1 && (ti++ % stride) !== 0) continue;
+        if (!few && stride > 1 && (ti++ % stride) !== 0) continue;
         const pi = baPoints.length;
         let nOk = 0;
-        for (const ob of tr.obs) {
+        for (const ob of few ? few.get(tr) : tr.obs) {
           if (!ob.ok || !poses[ob.img]) continue;
           baObs.push({ ci: camMap.get(ob.img), pi, u: feats[ob.img].x[ob.feat], v: feats[ob.img].y[ob.feat] });
           nOk++;
@@ -1448,7 +1452,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       const res = await bundleAdjust(
         { cams: baCams, points: baPoints, obs: baObs, camRig: baRig,
           f: K[regList[0]].f, aspect: K[regList[0]].a, cx: K[regList[0]].cx, cy: K[regList[0]].cy },
-        { maxIters: o.maxIters ?? 30, huberPx: 1.5 * pxScaleOf(images[0]),
+        { maxIters: o.maxIters ?? 30, enough: n > LARGE && !o.last ? 1e-4 : 1e-5, huberPx: 1.5 * pxScaleOf(images[0]),
           // lockIntrinsics (2026-09-06, the rig default via session.solve): sliced cubemap
           // faces know f, k1 = k2 = 0 and a square pixel EXACTLY by construction — refining
           // them only fits noise (bar360 30k: +0.29 dB locked). bench ?lockk=1 forces it on.
@@ -1460,7 +1464,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
           yieldFn: sfmOpts.uiYield ? tick : undefined,
           log: o.verbose ? vlog : () => {} });
       vlog(`BA ${tag} (${baCams.length} cams, ${baPoints.length} pts, ${baObs.length} obs) ` +
-           `in ${((performance.now() - t0) / 1000).toFixed(1)}s: ` +
+           `in ${((performance.now() - t0) / 1000).toFixed(1)}s, ${res.iters} steps: ` +
            `rms ${res.rmsBefore.toFixed(2)} -> ${res.rmsAfter.toFixed(2)}px, ` +
            `f x${res.fScale.toFixed(4)}, k1 ${res.k1.toFixed(4)}, k2 ${res.k2.toFixed(4)}` +
            (res.aspect !== 1 ? `, aspect ${res.aspect.toFixed(4)}` : ''));
@@ -1470,7 +1474,30 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         refreshNorm();
       }
       baTracks.forEach((tr, j) => { tr.X = baPoints[j]; });
+      if (few && !(o.maxPoints > 0)) for (const tr of tracks) if (tr.X && !few.has(tr)) triangulateTrack(tr);
       return res;
+    }
+
+    /** Enough sightings to hold every camera, from everywhere in its picture: the longest tracks
+     *  first, each when a camera still wants one where it sees the point (6 x 6 fields, `want`
+     *  each), and of a point seen by many photographs sixteen, spread over them all. Some
+     *  hundred a camera fix it; a place in a thousand photographs has 2.5 million (2026-12-23).
+     *  null when that is most of them anyway. */
+    function fewSightings(want) {
+      const field = (o) => { const im = images[o.img], f = feats[o.img]; return o.img * 36 + Math.min(5, (6 * f.y[o.feat] / im.fh) | 0) * 6 + Math.min(5, (6 * f.x[o.feat] / im.fw) | 0); };
+      const list = [], has = new Uint16Array(n * 36), out = new Map();
+      let all = 0, used = 0;
+      for (const tr of tracks) if (tr.X) { let c = 0; for (const o of tr.obs) if (o.ok && poses[o.img]) c++; if (c > 1) { list.push([c, tr]); all += c; } }
+      if (all < 20 * want * registered.size) return null;
+      for (const [c, tr] of list.sort((a, b) => b[0] - a[0])) {
+        let use = tr.obs.filter((o) => o.ok && poses[o.img]);
+        if (c > 16) { use.sort((a, b) => a.img - b.img); use = Array.from({ length: 16 }, (_, k) => use[Math.round(k * (c - 1) / 15)]); }
+        const at = use.map(field);
+        if (!at.some((k) => has[k] < want)) continue;
+        for (const k of at) has[k]++;
+        out.set(tr, use); used += use.length;
+      }
+      return used < 0.7 * all ? out : null;
     }
 
     /** Iterative outlier rejection (what COLMAP does between BA rounds).
@@ -1601,7 +1628,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       let addedThisPass = 0;
       let sinceRefine = 0;
       let sinceBA = 0;
-      let lastBA = 0;   // camera count at the last interim BA (geometric cadence)
+      let lastBA = registered.size;   // camera count at the last interim BA (geometric cadence)
       // A frame that fails registration is not lost for good: it failed against
       // the model of THAT moment (few triangulated tracks, an early pose guess).
       // When no candidate is left, frames whose triangulated support has grown
@@ -1727,7 +1754,9 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
           }
         }
 
-        if (++sinceRefine >= 3) { globalRefine(1); sinceRefine = 0; }
+        // a set that already stands takes a late photograph without all this
+        const stands = (useGlobal || started) && registered.size < 1.1 * lastBA;
+        if (++sinceRefine >= 3 && !stands) { globalRefine(1); sinceRefine = 0; }
         // periodic joint BA so the growing chain never drifts into a bent
         // basin (only on the final run — the focal search stays cheap).
         // Cadence: every 6 registrations (default). MEASURED 2026-09-09: a
@@ -1739,7 +1768,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         // (interimBAMaxPoints, see interimBA). interimBARatio > 0 opts in.
         ++sinceBA;
         const baRatio = sfmOpts.interimBARatio ?? 0;
-        const baDue = registered.size >= 12 && (baRatio > 0
+        const baDue = !stands && registered.size >= 12 && (baRatio > 0
           ? registered.size >= Math.max(lastBA + 6, Math.ceil(lastBA * baRatio))
           : sinceBA >= 6);
         if (withBA && sfmOpts.interimBA !== false && baDue) {
@@ -1780,9 +1809,14 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       // (distorted) features actually are.
       if (baResult && sfmOpts.trackExtend !== false) {
         const regList = [...registered].sort((a, b) => a - b);
+        // points already seen in many photographs hold the chain as they are (camping, every
+        // frame of the video: 9.5 each, and a minute a round to look for more)
+        let points = 0, seen = 0;
+        for (const tr of tracks) if (tr.X) { points++; for (const o of tr.obs) if (o.ok && poses[o.img]) seen++; }
+        const rounds = seen > 6 * points ? 0 : 2;
         // two rounds: the second round extends from the improved pass-2 poses
         // and reaches frames the first projection missed
-        for (let round = 1; round <= 2; round++) {
+        for (let round = 1; round <= rounds; round++) {
           const extObs = extendTracks(feats, tracks, poses, K, regList,
                                       baResult.k1, baResult.k2, images[regList[0]], vlog);
           if (!extObs.length) break;
@@ -1797,7 +1831,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
         // reveals outliers the previous bent model was hiding)
         for (let round = 1; round <= 3; round++) {
           if (baFilterObs(baResult.k1, baResult.k2, `final round ${round}`) <= 0.002) break;
-          baResult = (await runGlobalBA(`final ${round}`, { verbose: true })) || baResult;
+          baResult = (await runGlobalBA(`final ${round}`, { verbose: true, last: true })) || baResult;
         }
       }
       await tick();
@@ -2049,7 +2083,6 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // third of the time, and one weak link does not turn everything behind it. Photo by photo is
   // asked too when more than 1 % of the photo pairs contradict the cameras. MEASURED 2026-12-23:
   // truck (251) and train (301) as exact either way.
-  const LARGE = 120;
   const scratchRun = async (scale) => {
     if (n <= LARGE || opts.rigs || opts.globalInit || opts.secondLook === false) return photoByPhoto(scale);
     const once = await runGeometry(scale, true, true, 0, null, { aspect: 1 });

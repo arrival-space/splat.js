@@ -54,7 +54,7 @@ function cholSolve(L, g, n) {
  *   obs:    [{ci, pi, u, v}],             // pixel measurements
  *   f, cx, cy, aspect                     // shared intrinsics; f refined, aspect (fy / f, default 1) with refineAspect
  * }
- * opts: { maxIters, huberPx, refineDistortion, refineF, refineAspect, log }
+ * opts: { maxIters, enough (stop when a step gains less than this share), huberPx, refineDistortion, refineF, refineAspect, log }
  * returns { fScale, f, k1, k2, aspect, rmsBefore, rmsAfter, iters }
  */
 // async since 2026-08-26: opts.yieldFn (phones) lets the UI breathe between
@@ -477,7 +477,7 @@ export async function bundleAdjust(problem, opts = {}) {
       cost = now.cost;
       lambda = Math.max(1e-9, lambda / 3);
       log(`  BA iter ${iters}: rms ${now.rms.toFixed(3)}px`);
-      if (rel < 1e-5) break;
+      if (rel < (opts.enough ?? 1e-5)) break;
     } else {
       for (let ci = 0; ci < nc; ci++) { cams[ci].R = oldCams[ci].R; cams[ci].t = oldCams[ci].t; }
       P.set(oldPts); readCams();
