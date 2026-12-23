@@ -586,8 +586,8 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   const t0m = performance.now();
   const onGpu = useSift && typeof navigator !== 'undefined' && navigator.gpu;
   const matching = (d, t) => ev({ stage: 'matching', done: d, total: t, detail: { usable: 0, pair: null, gpu: true } });
-  let pairs = null;
-  if (onGpu && !opts.graph && !opts.rigs && n > 30) {
+  let pairs = opts._matched ? opts._matched.pairs : null;
+  if (!pairs && onGpu && !opts.graph && !opts.rigs && n > 30) {
     const all = [];
     for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) all.push([i, j]);
     try {
@@ -608,8 +608,8 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // SIFT matching runs on GPU when available (CPU 128-D L2 is the dominant
   // cost of a SIFT run: ~350s of 484s on train-84; the GPU does the whole
   // graph in ~1s of compute)
-  let gpuAll = null;
-  if (onGpu) {
+  let gpuAll = opts._matched ? opts._matched.raw : null;
+  if (!gpuAll && onGpu) {
     try {
       gpuAll = await gpuMatchAll(feats, pairs, 0.8, log, opts.gpu && opts.gpu.device, matching);
     } catch (e) {
@@ -619,14 +619,15 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // (1) mutual matches per pair, flat: [feature in i, feature in j, ...]. A pair of small arrays
   // per match filled the page's memory at 250 photos (2026-12-23).
   const jobs = [];          // indices into pairs
-  const rawMatches = new Array(pairs.length);
+  const rawMatches = new Array(pairs.length).fill(null);
   for (let pi = 0; pi < pairs.length; pi++) {
     const [i, j] = pairs[pi];
     const m = gpuAll
-      ? gpuAll[pi]
+      ? gpuAll[pi]   // null: too few, seen in the first pass
       : feats[i].sift
         ? matchSift(feats[i].desc, feats[i].n, feats[j].desc, feats[j].n)
         : matchDescriptors(feats[i].desc, feats[i].n, feats[j].desc, feats[j].n);
+    if (!m) continue;
     diag[i].raw = Math.max(diag[i].raw, m.length / 2); diag[j].raw = Math.max(diag[j].raw, m.length / 2);
     if (m.length / 2 < 25) continue;
     jobs.push(pi);
@@ -864,7 +865,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // photo by photo (see secondLook)
   let startFrom = opts.startPoses || null;
   async function runGeometry(fScale, verbose, withBA = false, initSkip = 0, allowed = null, straight = null) {
-    const vlog = verbose ? log : () => {};
+    const vlog = verbose ? log : () => {}, shown = withBA && !allowed;   // shown: its cameras are the solve
     const rng = makeRng(1234567);
     const K = images.map((im) => ({
       f: fScale * 1.2 * Math.max(im.fw, im.fh), a: straight ? straight.aspect : 1,   // a: the pixel aspect, fy = f · a
@@ -901,7 +902,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     // bracket re-check, the gap retry): the app's overlay clears its frustum ring on this
     // final: the pass whose poses become the solve (withBA) — the focal-search candidates and the
     // init trials are not, and the app's overlay ignores their registrations
-    ev({ stage: 'pass', done: 0, total: n, detail: { fScale: fScale * 1.2, final: !!withBA } });
+    ev({ stage: 'pass', done: 0, total: n, detail: { fScale: fScale * 1.2, final: shown } });
     const failed = new Set();
     // Generous reprojection budget (feature-scale px): triangulation from
     // low-parallax pairs is noisy; global refinement tightens it afterwards.
@@ -1251,7 +1252,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       if (reg < 3) return null;
       for (const tr of tracks) triangulateTrack(tr);
       globalRefine(2);
-      await tick();
+      await settle();
     }
 
     // ---- poses known roughly beforehand (opts.startPoses: [{ R, t } | null] per image) ----
@@ -1275,7 +1276,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       vlog(`started from given poses: ${registered.size} of ${given} confirmed, ${points} points`);
       if (registered.size < 3 || points < 50) return null;
       for (const im of registered) ev({ stage: 'register', done: registered.size, total: n, detail: { image: im, R: Array.from(poses[im].R), t: Array.from(poses[im].t), f: K[im].f, cloud: null, points, final: true } });
-      await interimBA();
+      await settle();
     }
 
     const scored = [];
@@ -1347,7 +1348,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       vlog(`init pair: images ${p.i} + ${p.j} (${nInl} E-inliers, ${tri} points, ` +
            `median parallax ${(pose.medianAngle * 180 / Math.PI).toFixed(1)} deg)`);
       // the init pair is registered too — the overlay's ring was two frustums short without this
-      for (const im of [p.i, p.j]) ev({ stage: 'register', done: registered.size, total: n, detail: { image: im, R: Array.from(poses[im].R), t: Array.from(poses[im].t), f: K[im].f, cloud: null, points: tri, final: !!withBA } });
+      for (const im of [p.i, p.j]) ev({ stage: 'register', done: registered.size, total: n, detail: { image: im, R: Array.from(poses[im].R), t: Array.from(poses[im].t), f: K[im].f, cloud: null, points: tri, final: shown } });
       initDone = true;
       break;
     }
@@ -1530,6 +1531,19 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       for (const tr of tracks) triangulateTrack(tr);
     }
 
+    /** Cameras that were all placed at once start rough, and sightings that are fine look wrong
+     *  from there. Once the cameras fit, every one is judged again. MEASURED 2026-12-23, position
+     *  error in % of the scene's extent, without -> with: truck 0.077 -> 0.011, train 0.149 -> 0.014
+     *  (photo by photo: 0.011 and 0.017), and half as many points again. */
+    async function settle() {
+      for (let round = 0; round < 2; round++) {
+        await interimBA();
+        for (const tr of tracks) { for (const o of tr.obs) o.ok = true; triangulateTrack(tr); }
+        await tick(); checkAbort();
+      }
+      await interimBA();
+    }
+
     /** Register from the pose of the registered image sharing the most
      *  tracks, then alternate LM refinement and inlier re-selection.
      *  Falls back to DLT-PnP RANSAC. */
@@ -1649,7 +1663,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
           if (triangulateTrack(tracks[tid])) newPts++;
         }
         vlog(`registered image ${bestImg} (${reg.inliers}/${bestCount} inliers, +${newPts} points)`);
-        if (withBA) {
+        if (shown) {
           // a downsampled snapshot of the triangulated cloud rides along so a
           // UI can show the reconstruction growing, not just the frustums —
           // with real colours (sampleColor is a plain array read, ~free)
@@ -1670,7 +1684,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
           }
           ev({ stage: 'register', done: registered.size, total: n, detail: {
             image: bestImg, R: Array.from(reg.R), t: Array.from(reg.t), f: K[bestImg].f,
-            cloud, cloudRgb, points: nPts, final: !!withBA,
+            cloud, cloudRgb, points: nPts, final: shown,
           } });
         }
 
@@ -1705,7 +1719,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
               if (triangulateTrack(tracks[tid])) np++;
             }
             vlog(`rig ${rf.id}: pose propagated to image ${j} (+${np} points)`);
-            if (withBA) {
+            if (shown) {
               ev({ stage: 'register', done: registered.size, total: n, detail: {
                 image: j, R: Array.from(Rj), t: tj.slice(), f: K[j].f,
               } });
@@ -1751,7 +1765,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     // and radial distortion) can — this is what makes COLMAP paths clean.
     let baResult = null;
     if (withBA && sfmOpts.ba !== false && registered.size >= 3) {
-      ev({ stage: 'ba', done: 0, total: 1 });
+      if (shown) ev({ stage: 'ba', done: 0, total: 1 });
       if (sfmOpts.lkRefine !== false) { refineObsLK(images, feats, tracks, poses, vlog); refreshNorm(); }
       baResult = await runGlobalBA('pass 1', { verbose: true });
       if (baResult && sfmOpts.obsFilter !== false) {
@@ -1964,7 +1978,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     // cameras explain (2 px off the line at most). A solve that bends at a weak link has a rms as
     // low as a straight one - its filters dropped what disagreed - but it explains fewer.
     let explained = 0, against = 0;   // against: pairs of placed photos with less than half explained
-    if (withBA) {
+    if (shown) {
       const k1 = baResult ? baResult.k1 : 0, k2 = baResult ? baResult.k2 : 0, ray = (i, a) => {
         const f = feats[i], x = ((f.x0 || f.x)[a] - K[i].cx) / K[i].f, y = ((f.y0 || f.y)[a] - K[i].cy) / (K[i].f * K[i].a);
         let u = x, v = y;
@@ -2031,7 +2045,22 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     const r = await scratchRun(scale);
     return fromPoses && !(r && r.cams.length > fromPoses.cams.length) ? fromPoses : r;
   };
+  // A large set asks for all rotations at once first (as the second look below): it takes a
+  // third of the time, and one weak link does not turn everything behind it. Photo by photo is
+  // asked too when more than 1 % of the photo pairs contradict the cameras. MEASURED 2026-12-23:
+  // truck (251) and train (301) as exact either way.
+  const LARGE = 120;
   const scratchRun = async (scale) => {
+    if (n <= LARGE || opts.rigs || opts.globalInit || opts.secondLook === false) return photoByPhoto(scale);
+    const once = await runGeometry(scale, true, true, 0, null, { aspect: 1 });
+    if (once && once.cams.length >= 0.9 * n && once.against <= 0.01 * pairInfo.length) return once;
+    log(`  all at once: ${once ? `${once.cams.length}/${n} cameras, ${once.against} of ${pairInfo.length} pairs contradict them` : 'no solve'} — asking photo by photo too`);
+    checkAbort();
+    const grown = await photoByPhoto(scale), keep = once && !(grown && grown.explained > once.explained) ? once : grown;
+    log(`  ${once ? once.explained : 0} matches explained all at once, ${grown ? grown.explained : 0} photo by photo — keeping ${keep === once ? 'the first' : 'the second'}`);
+    return keep;
+  };
+  const photoByPhoto = async (scale) => {
     const trials = n <= (opts.initTrialsUpTo ?? 60) ? (opts.initTrials ?? 3) : 1;   // opts.initTrialsUpTo: the set size up to which init pairs are tried (?inittrialsupto=N)
     if (trials <= 1) return runGeometry(scale, true, true);
     let bestK = 0, bestRes = null;
@@ -2056,7 +2085,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // started from given poses is asked again without them: a phone's tracker can have jumped
   // (the cup: 15 deg).
   const secondLook = async (first) => {
-    if (!first || opts.rigs || opts.globalInit || opts.secondLook === false || n > (opts.secondLookUpTo ?? 120)) return first;
+    if (!first || opts.rigs || opts.globalInit || opts.secondLook === false || n > (opts.secondLookUpTo ?? LARGE)) return first;
     log(`  ${first.explained} matches explained, ${first.against} of ${pairInfo.length} pairs contradict the cameras`);
     if (first.against <= 0.01 * pairInfo.length) return first;
     checkAbort();
@@ -2095,7 +2124,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   if (opts.focalPrior > 0) {
     const priorScale = opts.focalPrior / (1.2 * Math.max(images[0].fw, images[0].fh));
     const t0p = performance.now();
-    log(`focal prior from EXIF: ${opts.focalPrior.toFixed(1)}px (${(priorScale * 1.2).toFixed(2)}x maxDim) — trying it before the search`);
+    log(`focal prior: ${opts.focalPrior.toFixed(1)}px (${(priorScale * 1.2).toFixed(2)}x maxDim)${opts._matched ? '' : ' — trying it before the search'}`);
     let final = await finalRun(priorScale);
     if (final && final.cams.length >= 0.6 * n && final.points.length >= 50) {
       final = await secondLook(final);
@@ -2159,19 +2188,28 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // noise: Lisa's 4K orbit (208 frames, every 5th) put 5-6 of 42 cameras on
   // EVERY candidate, and the pixel median picked 1.20x maxDim for a 0.69x
   // ultra-wide clip — the final pass then registered 201/208 cameras with the
-  // person triangulated to 108 points (2026-09-14). Densify the subsample
-  // (every 2nd frame) when the best candidate holds under a third of it.
-  if (candidates.length && searchSet && Math.max(...candidates.map((r) => r.cams.length)) < nS / 3 && Math.ceil(n / 48) > 2) {
-    searchSet = new Set(); for (let i = 0; i < n; i += 2) searchSet.add(i);
+  // person triangulated to 108 points (2026-09-14). A long walk thinned to 48 has
+  // no overlap at all. Then: 48 photographs that belong together, grown from the pair that
+  // shares the most; every photograph only when that does not hold either.
+  const holds = () => candidates.length && Math.max(...candidates.map((r) => r.cams.length)) >= nS / 3;
+  if (searchSet && !holds()) {
+    const near = new Float64Array(n), link = Array.from({ length: n }, () => []);
+    for (const [k, c] of sharedCount) { const i = (k / 10000) | 0, j = k % 10000; link[i].push([j, c]); link[j].push([i, c]); }
+    let next = link.reduce((b, l, i) => (l.reduce((s, e) => s + e[1], 0) > link[b].reduce((s, e) => s + e[1], 0) ? i : b), 0);
+    searchSet = new Set();
+    while (next >= 0 && searchSet.size < 48) {
+      searchSet.add(next);
+      for (const [j, c] of link[next]) near[j] += Math.min(c, 200);
+      next = -1;
+      for (let i = 0; i < n; i++) if (!searchSet.has(i) && near[i] > 0 && (next < 0 || near[i] > near[next])) next = i;
+    }
     nS = searchSet.size; fi = 0; candidates.length = 0;
-    log(`focal search: the best candidate held under a third of the subsample — searching again on ${nS} of ${n} images (every 2nd)`);
+    log(`focal search: the subsample does not hold together — searching on ${nS} photographs that do`);
     await searchPass();
   }
-  if (!candidates.length && searchSet) {
-    // a subsample too sparse to chain (a forward walk sampled every k-th
-    // frame): search on every image instead
-    log('focal search: no candidate initialized on the subsample — searching on every image');
-    searchSet = null; nS = n; fi = 0;
+  if (searchSet && !holds()) {
+    log('focal search: searching on every image');
+    searchSet = null; nS = n; fi = 0; candidates.length = 0;
     await searchPass();
   }
   if (!candidates.length) throw new Error('no focal candidate produced a valid initialization — need more parallax/overlap');
@@ -2216,11 +2254,21 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     }
   }
 
+  // A large set starts its solve from the exact focal: these few photographs are adjusted to the
+  // end first. 5 % off (the search's grid) bends all rotations at once: train had 1288 of 7045
+  // pairs against it, 38 with the adjusted one (2026-12-23).
+  if (searchSet && n > LARGE && !opts._matched) {
+    const dim = Math.max(images[0].fw, images[0].fh), few = await runGeometry(best.fScale, false, true, 0, searchSet);
+    const found = best.fScale * 1.2, f = few && Math.abs(few.fFeat / dim / found - 1) < 0.2 ? few.fFeat / dim : found;
+    log(`focal ${f.toFixed(3)}x maxDim after adjusting ${nS} photographs (searched ${found.toFixed(2)}x) — the whole set from there`);
+    return runSfMOnce(images, log, sampleColor, { ...opts, pairFocal: f, focalPrior: f * dim, _feats: feats, _matched: { pairs, raw: rawMatches } });
+  }
+
   // The pairs were checked with another focal than the one found: check them again and search
   // once more on the better matches.
   if (!opts.pairFocal && !opts.rigs && Math.abs(best.fScale * 1.2 / pairFocal - 1) > 0.1) {
     log(`focal ${(best.fScale * 1.2).toFixed(2)}x maxDim, the pairs were checked at ${pairFocal.toFixed(2)}x — checking them again`);
-    return runSfMOnce(images, log, sampleColor, { ...opts, pairFocal: best.fScale * 1.2, focalPrior: 0, _feats: feats });
+    return runSfMOnce(images, log, sampleColor, { ...opts, pairFocal: best.fScale * 1.2, focalPrior: 0, _feats: feats, _matched: { pairs, raw: rawMatches } });
   }
 
   // re-run the winner verbosely (with bundle adjustment) to produce the
@@ -2292,7 +2340,7 @@ export async function runSfM(images, log, sampleColor, opts = {}) {
     : `registration ${first.cams.length}/${n} < 70 % — retrying with the absolute pair gate (100 / neighbours 15)`);
   let second = null;
   try {
-    second = await runSfMOnce(images, log, sampleColor, { ...opts, pairMinInliers: 100, pairMinInliersAdj: 15, _feats: first._feats });
+    second = await runSfMOnce(images, log, sampleColor, { ...opts, pairMinInliers: 100, pairMinInliersAdj: 15, _feats: first._feats, _matched: null });
   } catch (e) { log(`retry failed: ${e.message}`); }
   if (second && second.cams.length > first.cams.length) {
     log(`retry registered ${second.cams.length}/${n} (first pass ${first.cams.length}) — keeping the retry`);
