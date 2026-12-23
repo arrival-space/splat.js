@@ -24,7 +24,7 @@ const DB = 8;             // orientation bins per cell
 // The scale pyramid's pictures, kept from one photograph to the next: 100 MB of them fresh for
 // every one made a pool of workers wait for each other. In call order, so equal sizes meet.
 const kept = [];
-let used = 0;
+let used = 0, between = new Float32Array(0);   // between: the blur's half-way picture, one for all
 function picture(length) {
   if (!kept[used] || kept[used].length !== length) kept[used] = new Float32Array(length);
   return kept[used++];
@@ -36,7 +36,8 @@ function gaussianBlur(src, w, h, sigma) {
   let sum = 0;
   for (let i = -r; i <= r; i++) { k[i + r] = Math.exp(-(i * i) / (2 * sigma * sigma)); sum += k[i + r]; }
   for (let i = 0; i < k.length; i++) k[i] /= sum;
-  const tmp = picture(w * h), dst = picture(w * h);
+  if (between.length < w * h) between = new Float32Array(w * h);
+  const tmp = between, dst = picture(w * h);
   const line = new Float64Array(w + 2 * r), acc = new Float64Array(w);   // a row with its edges repeated · a row of sums
   for (let y = 0; y < h; y++) {
     const off = y * w;

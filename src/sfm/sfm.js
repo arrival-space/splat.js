@@ -68,7 +68,7 @@ export const SOLVE_TIERS = {
 };
 export const solveTierOpts = (name) => ({ ...(SOLVE_TIERS[name] || SOLVE_TIERS.standard) });
 
-const LARGE = 120;   // photographs: from here on a solve goes about it differently (scratchRun, fewTracks)
+const LARGE = 120;   // photographs: from here on a solve goes about it differently (scratchRun, fewSightings)
 const asFloats = (gray) => (gray instanceof Uint8Array ? Float32Array.from(gray, (v) => v / 255) : gray);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -128,12 +128,11 @@ function buildPairs(n, profile = 'walk') {
 // seen again an hour later is found. MEASURED 2026-12-23, share of the useful pairs among all
 // (they carry 99 % of the matches): a museum walk of 300 photos 99 %, truck 94 %.
 const SHARE = 3, NEXT = 5;
-function likelyPairs(n, all, shared) {
+function likelyPairs(n, all, shared, most = Math.max(30, Math.min(60, 20000 / n))) {   // 30 place truck and train as exactly as 60
   const by = Array.from({ length: n }, () => []);
   all.forEach(([i, j], k) => { if (shared[k] >= SHARE) { by[i].push(k); by[j].push(k); } });
-  const partners = Math.max(30, Math.min(60, 20000 / n));   // half of them place truck and train as exactly
   const take = new Uint8Array(all.length);
-  for (const list of by) for (const k of list.sort((a, b) => shared[b] - shared[a] || a - b).slice(0, partners)) take[k] = 1;
+  for (const list of by) for (const k of list.sort((a, b) => shared[b] - shared[a] || a - b).slice(0, most)) take[k] = 1;
   return all.filter(([i, j], k) => take[k] || j - i <= NEXT);
 }
 
@@ -594,7 +593,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
     const all = [];
     for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) all.push([i, j]);
     try {
-      pairs = likelyPairs(n, all, await gpuGlance(feats, all, () => {}, opts.gpu && opts.gpu.device));
+      pairs = likelyPairs(n, all, await gpuGlance(feats, all, () => {}, opts.gpu && opts.gpu.device), opts.partners);
       log(`${pairs.length} of ${all.length} image pairs share something at a glance (${((performance.now() - t0m) / 1000).toFixed(1)}s)`);
     } catch (e) { log(`  no glance (${e.message}) — pairs by capture order`); }
   }

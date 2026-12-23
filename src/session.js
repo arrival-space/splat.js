@@ -29,6 +29,8 @@ import { initGaussians } from './gs/init.js';
 import { buildVisualHull, makeHullTest, makeSplatTest } from './gs/hull.js';
 import { GSTrainer } from './gs/trainer.js';
 import { createGpu } from './gpu/context.js';
+import { undistorted } from './io/undistort.js';
+import { Pictures } from './io/pictures.js';
 import { gaussiansToPly, bakeOpacityCompensation, unbakeOpacityCompensation } from './io/ply.js';
 
 /** world-space position of a camera pose {R, t} */
@@ -43,7 +45,7 @@ export function camPosition({ R, t }) {
 /** Undistort training images in place (bilinear resample) so the pinhole
  *  trainer matches BA's distortion-corrected geometry. Returns true when a
  *  resample actually happened (|k| above the noise floor). Out-of-frame
- *  samples get a -1 sentinel the trainer excludes from the loss. */
+ *  samples are marked (undistort.js) and get no loss. */
 export function undistortFrames(frames, recon) {
   const { k1, k2 } = recon;
   // below ~0.01 the estimated distortion is noise (synthetic GT k1=0 comes
@@ -52,30 +54,8 @@ export function undistortFrames(frames, recon) {
   for (const im of frames) {
     const f = recon.fFeat * (im.tw / im.fw);
     const cx = im.tw / 2, cy = im.th / 2;
-    const src = im.rgba;
-    const dst = new Uint8ClampedArray(src.length);   // 0 in the fourth channel: no picture there
-    for (let y = 0; y < im.th; y++) {
-      for (let x = 0; x < im.tw; x++) {
-        const xp = (x + 0.5 - cx) / f, yp = (y + 0.5 - cy) / f;
-        const r2 = xp * xp + yp * yp;
-        const D = 1 + k1 * r2 + k2 * r2 * r2;
-        const rx = f * xp * D + cx - 0.5;
-        const ry = f * yp * D + cy - 0.5;
-        const o = (y * im.tw + x) * 4;
-        if (!(rx >= 0 && ry >= 0 && rx <= im.tw - 1.001 && ry <= im.th - 1.001)) continue;
-        const x0 = rx | 0, y0 = ry | 0;
-        const fx = rx - x0, fy = ry - y0;
-        const i00 = (y0 * im.tw + x0) * 4, i01 = i00 + 4;
-        const i10 = i00 + im.tw * 4, i11 = i10 + 4;
-        if (!(src[i00 + 3] && src[i01 + 3] && src[i10 + 3] && src[i11 + 3])) continue;
-        for (let c = 0; c < 3; c++) {
-          dst[o + c] =
-            src[i00 + c] * (1 - fx) * (1 - fy) + src[i01 + c] * fx * (1 - fy) +
-            src[i10 + c] * (1 - fx) * fy + src[i11 + c] * fx * fy;
-        }
-        dst[o + 3] = 255;
-      }
-    }
+    if (im.file) { im.lens = { k1, k2, f }; continue; }   // done when it is decoded (io/pictures.js)
+    im.rgba = undistorted(im.rgba, im.tw, im.th, { k1, k2, f });
     if (im.alpha) {
       // the subject alpha rides along (nearest), or it drifts off the photo
       const adst = new Uint8Array(im.alpha.length);
@@ -90,7 +70,6 @@ export function undistortFrames(frames, recon) {
       }
       im.alpha = adst;
     }
-    im.rgba = dst;
   }
   return true;
 }
@@ -162,8 +141,11 @@ export class Session {
   async load(files) {
     this._stage({ stage: 'decode', done: 0, total: files.length });
     const { prepared, rigs, focalNative, faceSize } = await this._slicePanos(files);
+    // the training pictures become one buffer: no more of them than this device binds
+    if (!this.gpu && typeof navigator !== 'undefined' && navigator.gpu) await this._openGpu();
+    const { targetBudgetBytes = 700e6, ...rest } = this.opts.frames || {}, bindable = this.gpu ? this.gpu.device.limits.maxStorageBufferBindingSize : Infinity;
     this.frames = await decodeFrames(prepared, {
-      ...this.opts.frames, log: (m) => this._log(m),
+      stream: typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined', ...rest, targetBudgetBytes: Math.min(targetBudgetBytes, bindable), log: (m) => this._log(m),
     });
     this._stage({ stage: 'decode', done: this.frames.length, total: files.length });
     if (this.frames.length < 2) throw new Error('need at least 2 decodable images');
@@ -176,6 +158,11 @@ export class Session {
         `focal ${this.rigFocalPx.toFixed(1)}px (known from the slice)`);
     }
     return this.frames;
+  }
+
+  async _openGpu() {
+    this.gpu = await createGpu({ device: this.opts.device });
+    this.gpu.onLost = (info) => this._deviceLost(info);
   }
 
   /** Detect equirect panos in the input and slice them into rig faces.
@@ -284,10 +271,7 @@ export class Session {
     }
     // the GPU matcher shares the session device (created here rather than at
     // seed) — it carries the raised buffer limits big feature sets need
-    if (!this.gpu) {
-      this.gpu = await createGpu({ device: this.opts.device });
-      this.gpu.onLost = (info) => this._deviceLost(info);
-    }
+    if (!this.gpu) await this._openGpu();
     this.recon = await runSfM(
       this.frames,
       (m) => this._log(m),
@@ -470,8 +454,7 @@ export class Session {
     }
     this._log(`initialized ${this.model.n} Gaussians (scene radius ${this.model.radius.toFixed(2)})`);
 
-    if (!this.gpu) this.gpu = await createGpu({ device: this.opts.device });
-    this.gpu.onLost = (info) => this._deviceLost(info);
+    if (!this.gpu) await this._openGpu();
     const gi = this.gpu.info || {};
     // opts.shHorizontal: SH evaluated on the view direction's horizontal part only —
     // the up axis is the cameras' dominant up (minus each R's second row)
@@ -512,12 +495,22 @@ export class Session {
     }
 
     this._applyTrainingSplit(extra);
+    await this._openPictures();
 
     if (masked && this.splatTest) this.trainer.hullKill = this.splatTest;
     if (this._appendedSeed && this._appendedSeed.protectIters > 0) this.trainer.protect = { from: this._appendedSeed.from, to: this._appendedSeed.to, until: this._appendedSeed.protectIters };
     if (this._appendedSeed && this._appendedSeed.freezePos) { this.trainer.setFreezePos(this._appendedSeed.from, this._appendedSeed.to); this._log(`seed rows ${this._appendedSeed.from}-${this._appendedSeed.to} keep their positions`); }
     this._stage({ stage: 'seed', done: 1, total: 1, detail: { splats: this.model.n } });
     return this.model;
+  }
+
+  /** a set too large for the graphics card at full size: its pictures take turns there */
+  async _openPictures() {
+    if (this.pictures) this.pictures.close();
+    this.pictures = this.trainer.slots ? new Pictures(this.trainer, this.frames) : null;
+    if (!this.pictures) return;
+    this._log(`${this.trainer.slots.length} of ${this.trainer.camMeta.length} training pictures on the graphics card at a time`);
+    await this.pictures.fill();
   }
 
   /** the cameras' dominant up axis (unit, world) */
@@ -656,8 +649,7 @@ export class Session {
     const radius = opts.sceneRadius ?? this.recon?.sceneRadius ?? 10;
     this.model = { data: gaussians.data, n: gaussians.n, radius, dc: gaussians.dc };
 
-    if (!this.gpu) this.gpu = await createGpu({ device: this.opts.device });
-    this.gpu.onLost = (info) => this._deviceLost(info);
+    if (!this.gpu) await this._openGpu();
     const shUp2 = this.opts.shHorizontal && this.recon?.cams?.length ? this._camerasUp() : null;
     const trainerOpts = {
       maxIters: this.opts.maxIters ?? 60000,
@@ -714,6 +706,7 @@ export class Session {
     // exclusions and evaluation split (a resume that trained on the held-out
     // views scored them as train views)
     if (!opts.viewOnly && this.frames && cams.length) this._applyTrainingSplit(opts);
+    if (!opts.viewOnly) await this._openPictures();
     // a resumed run must not refine on its first frame: the refine timer is
     // not part of the saved state, and lastRefine 0 fired a growth refine
     // (+5 % splats) right after every resume (e2e resume spec, 2026-09-09)
@@ -800,6 +793,7 @@ export class Session {
     this._lastHoldEval = 0;
     this._itersAtStats = 0;
     this.trainer = null;
+    if (this.pictures) { this.pictures.close(); this.pictures = null; }
     if (this.gpu && this.gpu.owned) { try { this.gpu.dispose(); } catch { /* already gone */ } }
     this.gpu = null;
     return this.seed();
@@ -883,6 +877,7 @@ export class Session {
         this._ips = this._ips == null ? ips : this._ips * 0.5 + ips * 0.5;
         this._thrT = t0; this._thrIter = trainer.iter;
       }
+      if (this.pictures) this.pictures.turn();
       for (let k = 0; k < batch; k++) trainer.stepOnce();
 
       const tEnc = performance.now() - t0;
@@ -1101,6 +1096,7 @@ export class Session {
 
   dispose() {
     this.training = false;
+    if (this.pictures) this.pictures.close();
     if (this._sched && this._sched.tickWorker) this._sched.tickWorker.terminate();
     if (this.gpu && this.gpu.owned) this.gpu.dispose();
     this.trainer = null;

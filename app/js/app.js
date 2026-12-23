@@ -1960,7 +1960,7 @@ async function startPrep() {
       // avatar runs on a desktop take a larger target budget (700 MB -> 1.1 GB, with the
       // crop windows capped at 240 the trainer stays under its 2 GB binding): a 4K
       // orbit's 208 frames decoded at 706 px under the default budget (2026-09-15)
-      frames: phoneClass ? { featMaxDim: 960, ...(frames || {}) } : (S.avatarOpts && S.avatarOpts.budget ? { targetBudgetBytes: 1.1e9, ...(frames || {}) } : frames),
+      frames: phoneClass ? { featMaxDim: 960, targetBudgetBytes: 400e6, ...(frames || {}) } : (S.avatarOpts && S.avatarOpts.budget ? { targetBudgetBytes: 367e6, ...(frames || {}) } : frames),
       trainer: Object.keys(trainerOpts).length ? trainerOpts : undefined,
     });
     S.session = session;

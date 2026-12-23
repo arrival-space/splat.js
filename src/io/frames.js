@@ -31,7 +31,9 @@
  *   Default: native resolution up to 1600, shrunk only if the whole set would
  *   blow the GPU target budget (see adaptiveTrainCap).
  * @property {number} [targetBudgetBytes=700e6]  GPU budget for the training
- *   target buffer (all images, RGB float32).
+ *   target buffer (all images, 4 bytes a pixel).
+ * @property {boolean} [stream=false]  photo files too many for the budget train at full size all the
+ *   same, taking turns on the graphics card (Session: on; pictures.js)
  * @property {number} [maskCut=0.75]  a mask value at or above this counts as
  *   subject for the PSNR and readouts. Masks come per file
  *   (`{source, name, mask}`), see decodeFrames; the loss itself composites
@@ -78,7 +80,7 @@ export function adaptiveTrainCap(nImages, w, h, opts = {}) {
   const native = Math.max(w, h);
   const full = Math.min(native, TRAIN_MAX_DIM);
   const [fw, fh] = fitDims(w, h, full);
-  const bytes = nImages * fw * fh * 12; // 3 channels x float32
+  const bytes = nImages * fw * fh * 4;
   const budget = opts.targetBudgetBytes || TARGET_BUDGET_BYTES;
   if (bytes <= budget) return full;
   const s = Math.sqrt(budget / bytes);
@@ -316,6 +318,7 @@ export async function decodeFrames(files, opts = {}) {
   const out = [];
   let trainCap = 0;
   let saidResize = false;
+  let full = 0;   // the pictures' size when they take turns on the graphics card (pictures.js)
   for (const file of files) {
     const source = file.source || file;
     const name = file.name || 'frame';
@@ -331,8 +334,15 @@ export async function decodeFrames(files, opts = {}) {
       let resized = false;
       const dims = source instanceof Blob ? await probeImageSize(source) : null;
       if (!trainCap && dims) {
-        trainCap = adaptiveTrainCap(files.length, dims.w, dims.h, opts);
-        log(`training resolution: ${trainCap}px max dim (${files.length} images)`);
+        const want = Math.min(opts.trainMaxDim || TRAIN_MAX_DIM, Math.max(dims.w, dims.h)), [fw, fh] = fitDims(dims.w, dims.h, want);
+        // photo files that would shrink below 0.6 of their size to fit all at once: kept small here,
+        // for the points' colours. MEASURED 2026-12-24 on photographs never trained on: camping's
+        // 1014 (557 px or in turns at 1600) 29.0 dB both, with 58 and 72 % of the fine detail;
+        // garden's 185, all there at 1208 px, 28.3, a third at a time at 1297 27.4
+        full = opts.stream && !opts.trainScale && !opts.alphaMask && files.every((f) => (f.source || f) instanceof Blob && !f.mask)
+          && 0.36 * files.length * fw * fh * 4 > (opts.targetBudgetBytes || TARGET_BUDGET_BYTES) ? want : 0;
+        trainCap = full ? 320 : adaptiveTrainCap(files.length, dims.w, dims.h, opts);
+        log(`training resolution: ${full || trainCap}px max dim (${files.length} images)`);
       }
       if (dims && trainCap && !opts.trainScale && !opts.decodeNative) {
         const need = 2 * Math.max(opts.featMaxDim || FEAT_MAX_DIM, trainCap);
@@ -369,6 +379,11 @@ export async function decodeFrames(files, opts = {}) {
       // a caller-supplied exif ({ f35, lens, video }) wins: video frames carry the container's lens data
       if (file.exif) frame.exif = file.exif;
       else if (source instanceof Blob && opts.exif !== false) frame.exif = await readExifFocal(source);
+      if (full) {
+        const [w, h] = fitDims(frame.srcW, frame.srcH, full);
+        // sampleColor keeps the small one
+        Object.assign(frame, { file: source, tw: w, th: h, rgba: null, budget: opts.targetBudgetBytes || TARGET_BUDGET_BYTES });
+      }
       if (file.pose) frame.pose = file.pose;   // { R, t } from a live scan: where the solve starts (session.solve)
       out.push(frame);
     } catch (e) {

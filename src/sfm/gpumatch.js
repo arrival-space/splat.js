@@ -10,7 +10,10 @@
 // Lowe ratio 0.8, mutual cross-check (done on CPU from the GPU's best/second
 // tables).
 
-const WGSL = /* wgsl */`
+// The distance is |a|^2 + |b|^2 - 2 a.b: with the packed dot product (where the browser has it) a
+// quarter of the instructions of the plain differences, and the same integers.
+const wgsl = (packed) => /* wgsl */`
+${packed ? 'requires packed_4x8_integer_dot_product;' : ''}
 struct Job { offA: u32, nA: u32, offB: u32, nB: u32, outOff: u32, p0: u32, p1: u32, p2: u32 }
 @group(0) @binding(0) var<storage, read> descsA: array<u32>;
 @group(0) @binding(1) var<storage, read> jobs: array<Job>;
@@ -18,6 +21,7 @@ struct Job { offA: u32, nA: u32, offB: u32, nB: u32, outOff: u32, p0: u32, p1: u
 @group(0) @binding(3) var<storage, read> descsB: array<u32>;
 
 var<workgroup> tileB: array<u32, 2048>; // 64 descriptors x 32 u32
+${packed ? 'var<workgroup> normB: array<u32, 64>;' : ''}
 
 @compute @workgroup_size(64)
 fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li: vec3<u32>) {
@@ -27,22 +31,28 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li: 
   var second = 0xFFFFFFFFu;
   var bestIdx = 0xFFFFFFFFu;
   var da: array<u32, 32>;
+  ${packed ? 'var normA = 0u;' : ''}
   if (a < job.nA) {
-    for (var k = 0u; k < 32u; k = k + 1u) { da[k] = descsA[job.offA + a * 32u + k]; }
+    for (var k = 0u; k < 32u; k = k + 1u) { da[k] = descsA[job.offA + a * 32u + k]; ${packed ? 'normA += dot4U8Packed(da[k], da[k]);' : ''} }
   }
   let nTiles = (job.nB + 63u) / 64u;
   for (var t = 0u; t < nTiles; t = t + 1u) {
     let bBase = t * 64u;
     let bLoad = bBase + li.x;
+    ${packed ? 'var nb = 0u;' : ''}
     for (var k = 0u; k < 32u; k = k + 1u) {
-      tileB[li.x * 32u + k] = select(0u, descsB[job.offB + bLoad * 32u + k], bLoad < job.nB);
+      let v = select(0u, descsB[job.offB + bLoad * 32u + k], bLoad < job.nB);
+      tileB[li.x * 32u + k] = v;
+      ${packed ? 'nb += dot4U8Packed(v, v);' : ''}
     }
+    ${packed ? 'normB[li.x] = nb;' : ''}
     workgroupBarrier();
     if (a < job.nA) {
       let tEnd = min(64u, job.nB - bBase);
       for (var bi = 0u; bi < tEnd; bi = bi + 1u) {
         var s = 0u;
-        for (var k = 0u; k < 32u; k = k + 1u) {
+${packed ? `        for (var k = 0u; k < 32u; k = k + 1u) { s += dot4U8Packed(da[k], tileB[bi * 32u + k]); }
+        s = normA + normB[bi] - 2u * s;` : `        for (var k = 0u; k < 32u; k = k + 1u) {
           let x = da[k];
           let y = tileB[bi * 32u + k];
           let d0 = i32(x & 0xFFu) - i32(y & 0xFFu);
@@ -50,7 +60,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li: 
           let d2 = i32((x >> 16u) & 0xFFu) - i32((y >> 16u) & 0xFFu);
           let d3 = i32(x >> 24u) - i32(y >> 24u);
           s = s + u32(d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3);
-        }
+        }`}
         if (s < best) { second = best; best = s; bestIdx = bBase + bi; }
         else if (s < second) { second = s; }
       }
@@ -72,7 +82,7 @@ const pipelines = new WeakMap();
 function getPipeline(device) {
   let p = pipelines.get(device);
   if (!p) {
-    const module = device.createShaderModule({ code: WGSL });
+    const module = device.createShaderModule({ code: wgsl(!!navigator.gpu.wgslLanguageFeatures?.has('packed_4x8_integer_dot_product')) });
     p = device.createComputePipeline({
       layout: 'auto',
       compute: { module, entryPoint: 'main' },

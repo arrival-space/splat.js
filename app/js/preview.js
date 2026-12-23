@@ -51,8 +51,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     const s = frames[0].fw / frame.w;
     try {
       for (const im of frames) im.pose = { R: of(im).R, t: of(im).t };
-      recon = await session.solve({ ...solveTierOpts('quick'), workers: 4, uiYield: true, focalPx: frame.f * s, pairRelax: false,
-        graph: 'walk' });   // a third of the pairs, as good from given poses; all of them, for 113 photos, hung a small GPU
+      recon = await session.solve({ ...solveTierOpts('quick'), workers: 4, uiYield: true, focalPx: frame.f * s, pairRelax: false });
       if (recon.cams.length < 0.8 * frames.length) throw new Error(`${recon.cams.length} of ${frames.length} photos placed`);
       const solved = recon.cams.map((c) => ({ from: of(frames[c.imgIdx]), to: c }));
       recon.points = thin([...along(thin(points), solved), ...recon.points]);

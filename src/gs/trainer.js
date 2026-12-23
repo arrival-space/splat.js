@@ -283,12 +283,20 @@ export class GSTrainer {
     // memory and loss-read bandwidth, which is what lets full sets fit on
     // phones.
     let total = 0; // in PIXELS
+    const own = images.length && images[cams[0].imgIdx].file, room = own ? images[cams[0].imgIdx].budget / 4 : 0;   // own: pictures that take turns (io/pictures.js)
     this.camMeta = cams.map((c) => {
       const im = images[c.imgIdx];
-      const meta = { ...c, w: im.tw, h: im.th, offset: total };
-      total += im.tw * im.th;
+      const meta = { ...c, w: im.tw, h: im.th, offset: own ? -1 : total };
+      if (!own) total += im.tw * im.th;
       return meta;
     });
+    // slots: which camera's picture is in each place, all places as large as the largest
+    this.slots = null; this.slotPx = 0; this.slotNext = 0;
+    if (own) {
+      this.slotPx = Math.max(...this.camMeta.map((m) => m.w * m.h));
+      this.slots = new Array(Math.min(cams.length, Math.max(2, Math.floor(room / this.slotPx)))).fill(-1);
+      total = this.slots.length * this.slotPx;
+    }
     const limit = this.device.limits.maxStorageBufferBindingSize;
     if (total * 4 > limit) {
       throw new Error(`training targets (${(total * 4 / 1e6).toFixed(0)}MB) exceed the device ` +
@@ -297,18 +305,9 @@ export class GSTrainer {
     // straight from each frame into the buffer: a second copy of the whole set was the most memory a run ever took
     this.bufTarget = d.createBuffer({ size: Math.max(16, total * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: 'targets' });
     let nEmpty = 0, nPartial = 0, nInvalid = 0;
-    for (const meta of this.camMeta) {
-      const { rgba, alpha } = images[meta.imgIdx], np = meta.w * meta.h, px = new Uint32Array(np);
-      new Uint8Array(px.buffer).set(rgba);
-      for (let p = 0; p < np; p++) {
-        if (rgba[p * 4 + 3] === 0) { px[p] = 0; nInvalid++; continue; }
-        if (!alpha) continue;
-        // subject alpha in the top byte; 1 is the floor so 0 stays "invalid"
-        const a = Math.max(1, alpha[p]);
-        if (a <= 64) nEmpty++; else if (a < 191) nPartial++;
-        px[p] = (px[p] & 0xffffff) | (a << 24);
-      }
-      d.queue.writeBuffer(this.bufTarget, meta.offset * 4, px);
+    if (!own) for (const meta of this.camMeta) {
+      const im = images[meta.imgIdx], n = this._writePicture(meta, im.rgba, im.alpha);
+      nInvalid += n.invalid; nEmpty += n.empty; nPartial += n.partial;
     }
     if (nEmpty || nPartial || nInvalid) {
       console.log(`[trainer] targets: ${((total - nEmpty - nPartial - nInvalid) / total * 100).toFixed(1)}% subject, `
@@ -929,8 +928,7 @@ export class GSTrainer {
     const sum = new Float64Array(names.length);
     let steps = 0;
     for (let s = 0; s < k; s++) {
-      let ci = (this.rand() * this.camMeta.length) | 0;
-      for (let tries = 0; tries < 16 && (ci === this.holdout || (this.excluded && this.excluded.has(ci))); tries++) ci = (ci + 1) % this.camMeta.length;
+      const ci = this._pickCam();
       const meta = this.camMeta[ci];
       this._writeTrainUniforms(this.camUniforms[ci]);
       d.queue.writeBuffer(this.bufTileCnt, 0, this.tileZero);
@@ -1019,18 +1017,55 @@ export class GSTrainer {
     return out;
   }
 
+  /** one picture (4 bytes a pixel, the fourth 0 where there is none) to its place in the targets */
+  _writePicture(meta, rgba, alpha) {
+    const np = meta.w * meta.h, px = new Uint32Array(np), n = { invalid: 0, empty: 0, partial: 0 };
+    new Uint8Array(px.buffer).set(rgba);
+    for (let p = 0; p < np; p++) {
+      if (rgba[p * 4 + 3] === 0) { px[p] = 0; n.invalid++; continue; }
+      if (!alpha) continue;
+      // subject alpha in the top byte; 1 is the floor so 0 stays "invalid"
+      const a = Math.max(1, alpha[p]);
+      if (a <= 64) n.empty++; else if (a < 191) n.partial++;
+      px[p] = (px[p] & 0xffffff) | (a << 24);
+    }
+    this.device.queue.writeBuffer(this.bufTarget, meta.offset * 4, px);
+    return n;
+  }
+
+  /** camera ci's picture into the place taken longest ago (pictures that take turns) */
+  putPicture(ci, rgba) {
+    const meta = this.camMeta[ci];
+    if (meta.offset < 0) {
+      const at = this.slotNext, old = this.slots[at];
+      this.slotNext = (at + 1) % this.slots.length;
+      if (old >= 0) this.camMeta[old].offset = -1;
+      this.slots[at] = ci;
+      meta.offset = at * this.slotPx;
+      this.camUniforms[ci] = this._camUniform(meta, 1, meta.offset, ci);
+    }
+    this._writePicture(meta, rgba, null);
+  }
+
+  /** the camera of the next step: any but the holdout and the excluded (e.g. motion-blurred)
+   *  ones, and with its picture here */
+  _pickCam() {
+    const { slots, camMeta } = this, n = slots ? slots.length : camMeta.length;
+    let k = (this.rand() * n) | 0;
+    for (let tries = 0; tries < (slots ? n : 16); tries++) {
+      const ci = slots ? slots[k] : k;
+      if (ci >= 0 && ci !== this.holdout && !(this.excluded && this.excluded.has(ci))) return ci;
+      k = (k + 1) % n;
+    }
+    return slots ? Math.max(0, slots[k]) : k;
+  }
+
   /** Run one training iteration (own submit; queue-ordered).
    *  Set trainer.holdout = <camIdx> to exclude a camera from training
    *  (evaluate it with evalCamPsnr for an honest novel-view metric). */
   stepOnce() {
     const d = this.device;
-    let ci = (this.rand() * this.camMeta.length) | 0;
-    // skip the holdout and any excluded (e.g. motion-blurred) cameras
-    for (let tries = 0; tries < 16; tries++) {
-      const bad = ci === this.holdout || (this.excluded && this.excluded.has(ci));
-      if (!bad) break;
-      ci = (ci + 1) % this.camMeta.length;
-    }
+    const ci = this._pickCam();
     const meta = this.camMeta[ci];
     this.lastCam = ci; // which camera this step trains on (UI pulse)
     if (this.shK && (this.opts.shRamp ?? true)) {
@@ -1304,6 +1339,7 @@ export class GSTrainer {
   async _evalPass(ci, override) {
     const d = this.device;
     const meta = this.camMeta[ci];
+    if (meta.offset < 0) await this.bring(ci);
     const uni = override
       ? this._camUniform({ ...meta, ...override }, 1, meta.offset, ci)
       : new Float32Array(this.camUniforms[ci]);
