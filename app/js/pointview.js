@@ -58,7 +58,7 @@ export class PointView {
     gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, c); gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(m.n), gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.UNSIGNED_BYTE, true, 0, 0);
-    this.batches.push({ kf: m.kf, n: m.n, f: m.f, vao, a, b, c, xyz: m.xyz, born: now });
+    this.batches.push({ kf: m.kf, n: m.n, f: m.f, vao, a, b, c, xyz: m.xyz, rgb: m.rgb, born: now });
     this.count += m.n;
   }
 
@@ -72,19 +72,19 @@ export class PointView {
     }
   }
 
-  /** the middle of the cloud and how far most of it reaches, from a few thousand of its points */
-  extent() {
-    const at = [[], [], []], skip = Math.ceil(this.count / 4000);
+  /** every point in the world: [{ X, rgb 0..1 }]; f: the focal length as it is now */
+  points(f) {
+    const out = [];
     for (const b of this.batches) {
-      const { R, t } = this.poses[b.kf], Ri = tr(R);
-      for (let i = 0; i < 3 * b.n; i += 3 * skip) {
+      const pose = this.poses[b.kf];
+      if (!pose) continue;
+      const Ri = tr(pose.R), s = b.f / f;
+      for (let i = 0; i < 3 * b.n; i += 3) {
         const z = b.xyz[i + 2];
-        app(Ri, [b.xyz[i] * z - t[0], b.xyz[i + 1] * z - t[1], z - t[2]]).forEach((v, k) => at[k].push(v));
+        out.push({ X: app(Ri, [b.xyz[i] * s * z - pose.t[0], b.xyz[i + 1] * s * z - pose.t[1], z - pose.t[2]]), rgb: [b.rgb[i] / 255, b.rgb[i + 1] / 255, b.rgb[i + 2] / 255] });
       }
     }
-    const mid = (a) => [...a].sort((p, q) => p - q)[a.length >> 1];
-    const middle = at.map(mid);
-    return { middle, radius: mid(at[0].map((_, i) => Math.hypot(...at.map((a, k) => a[i] - middle[k])))) };
+    return out;
   }
 
   /** pose {R, t}, frame { w, h, f }: the frame fills the canvas like object-fit: cover */

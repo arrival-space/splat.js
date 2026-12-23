@@ -30,6 +30,8 @@
 // and imported lazily — the app should not pay 660 KB for photo sets.
 
 import { focusScore, gauss5 } from './focus.js';
+import { isEquirect } from './pano.js';
+import { VideoTracker } from '../live/track_video.js';
 
 /**
  * @typedef {object} VideoExtractOptions
@@ -46,6 +48,9 @@ import { focusScore, gauss5 } from './focus.js';
  * @property {number} [outlierSensitivity=0.6]  0 = off; a frame is dropped when its focus < (1 - s·0.5) × neighbour median
  * @property {number} [jpegQuality=0.95]
  * @property {'auto'|'webcodecs'|'element'} [engine='auto']
+ * @property {boolean} [track=false]       follow the camera through every frame (live/track_video.js) and return the picks with
+ *   `pose` and the focal it found as `exif.f35`: the solve starts from them. WebCodecs path only; not for 360 videos.
+ *   Fewer than 60 % of the picks with a pose: none, and the solve is the one it would have been.
  * @property {'longest'|'all'} [shots='longest'] edited clips: reconstruct one continuous take (default) or keep every shot
  * @property {'sharp'|'uniform'} [pick='sharp']  'uniform' takes frames at a fixed rate (`uniformFps`) with no sharpness selection — a control for the selector
  * @property {number} [uniformFps=3]
@@ -56,7 +61,7 @@ import { focusScore, gauss5 } from './focus.js';
  *   or null to cancel. Without it the automatic picks are captured.
  * @property {number[]} [forceTimes]      timestamps (s) whose nearest frames are always kept (a fixed evaluation set across extraction variants)
  * @property {number} [forceExcludeSec=0] no other pick within this distance of a forced time (keeps a near-duplicate training view out of the test)
- * @property {(e: {stage: 'scan'|'capture', done: number, total: number}) => void} [onProgress]
+ * @property {(e: {stage: 'scan'|'capture'|'track', done: number, total: number}) => void} [onProgress]
  * @property {(msg: string) => void} [log]
  */
 
@@ -123,6 +128,7 @@ function makeAnalyzer(sw, sh) {
   let prevSmall = null;
   const small = new Float32Array(mw * mh);
   return {
+    gray,
     analyze(ctx, t) {
       const d = ctx.getImageData(0, 0, sw, sh).data;
       for (let i = 0; i < n; i++) gray[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
@@ -495,7 +501,7 @@ async function extractWebCodecs(file, opts, log, onProgress) {
 
   // ---- pass 1: score every frame on the 512-px analysis canvas ----
   // display size comes from the first decoded frame (coded size, rotated)
-  let W = 0, H = 0, sw = 0, sh = 0, an = null, ctx = null, tp = null;
+  let W = 0, H = 0, sw = 0, sh = 0, an = null, ctx = null, tp = null, tracker = null;
   const frames = [];
   const thumbs = [];
   let done = 0;
@@ -506,6 +512,7 @@ async function extractWebCodecs(file, opts, log, onProgress) {
     an = makeAnalyzer(sw, sh);
     ctx = mkCanvas(sw, sh).getContext('2d', { willReadFrequently: true });
     tp = thumbPlan(opts, total, sw, sh);
+    if (opts.track && !isEquirect(W, H)) tracker = new VideoTracker(sw, sh);
     log(`video: ${W}x${H}${rotation ? ` (rotated ${rotation}°)` : ''}, ${duration.toFixed(1)}s, ${total} packets${fps ? ` @ ${fps.toFixed(2)}/s` : ''}${colour}`);
   };
   let lastTick = 0;
@@ -521,7 +528,9 @@ async function extractWebCodecs(file, opts, log, onProgress) {
     }
     done++;
     if (done % 8 === 0) onProgress({ stage: 'scan', done: Math.min(done, total), total });
+    return tracker ? tracker.add(an.gray, t) : undefined;
   };
+  try {
   const psink = new MB.EncodedPacketSink(track);
   const firstPacket = await psink.getFirstPacket();
   await runDecoder(MB, track, firstPacket, scanOne);
@@ -570,7 +579,17 @@ async function extractWebCodecs(file, opts, log, onProgress) {
   }
   for (const { blob, t } of blobs) out.push({ source: blob, name: `frame_${String(out.length + 1).padStart(5, '0')}.jpg`, t });
   if (out.length < times.length) log(`captured ${out.length} of ${times.length} winners (decoder skipped the rest)`);
+  if (tracker) {
+    const r = await tracker.poses(out.map((f) => f.t), (n, of) => onProgress({ stage: 'track', done: n, total: of }));
+    const placed = r ? r.poses.filter(Boolean).length : 0, use = placed >= Math.max(3, 0.6 * out.length);
+    if (use) out.forEach((f, i) => { if (r.poses[i]) f.pose = r.poses[i]; f.exif = { f35: r.f35 }; });
+    log(r ? `camera followed through ${tracker.frames} frames: ${placed} of ${out.length} picks with a pose${use ? '' : ' — too few, not used'}, ${r.keyframes} keyframes, lost ${r.lost} times, focal ${r.f35.toFixed(1)} mm (35 mm-equivalent)`
+      : `camera not followed: ${tracker.failed}`);
+  }
   return { frames: out, duration, sampled: frames.length, videoW: W, videoH: H, fps, rotation, engine: 'webcodecs', analysis: frames, shots, shot, thumbs };
+  } finally {
+    if (tracker) tracker.stop();
+  }
 }
 
 /** Fallback: <video> element scan at ~10 samples/s, same scorer/selector. */

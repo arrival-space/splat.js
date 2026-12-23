@@ -87,6 +87,16 @@ body {
   fill: none; stroke: currentColor; stroke-width: 1.75;
   stroke-linecap: round; stroke-linejoin: round;
 }
+/* a phone has no room for the words beside Back and the account: the icons alone, closer
+   together, and a long name gives way */
+@media (max-width: 640px) {
+  .bar { gap: 4px; }
+  .bar > * { flex: none; }
+  .bar > #acct { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+  .bar > #discord, .bar > #gh, .bar > #acct { margin-left: 0; }
+  .ghlink span { display: none; }
+  .ghlink svg { width: 18px; height: 18px; }
+}
 
 /* ── touch ownership ─────────────────────────────────────────────────────────
    The page must never react on its own: no pinch-zoom, no rubber-banding, no
@@ -1046,7 +1056,8 @@ a.cbtn { text-decoration: none; }
 /* the finished run's call to action: Share (accent) — downloads live inside the share sheet */
 /* same pill as Compress / Train beside it; only the icon is added */
 .btn-share svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-#upcard { position: relative; max-height: 92vh; overflow-y: auto; }
+/* taller than a phone's screen with the downloads in it: centred below the bar, never under it, and scrolling inside */
+#upcard { inset: 62px 0 10px; margin: auto; transform: none; height: fit-content; max-height: calc(100dvh - 72px); box-sizing: border-box; overflow-y: auto; }
 #upcard > .card-x { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; font-size: 24px; }
 .sh-form { display: flex; flex-direction: column; gap: 12px; }
 .sh-dl { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); }
@@ -1064,6 +1075,28 @@ a.cbtn { text-decoration: none; }
 .sh-linkrow { justify-content: flex-end; align-items: center; flex-wrap: wrap; }
 .sh-enter { margin-right: auto; font-size: 13px; }
 .sh-linkrow .btn { text-decoration: none; padding: 8px 14px; font-size: 13px; }
+
+/* on a phone the share sheet is a page of its own; app.js (PHONE) stops drawing behind it */
+@media (max-width: 640px), (max-height: 480px) and (any-pointer: coarse) {
+  #upcard.sh-sheet {
+    inset: 0; width: auto; height: auto; max-height: none; margin: 0; gap: 18px;
+    padding: calc(env(safe-area-inset-top, 0px) + 20px) calc(env(safe-area-inset-right, 0px) + 20px)
+      calc(env(safe-area-inset-bottom, 0px) + 24px) calc(env(safe-area-inset-left, 0px) + 20px);
+    border: 0; border-radius: 0; background: var(--ink); backdrop-filter: none; overscroll-behavior: contain;
+  }
+  .sh-sheet > b { font-size: 20px; line-height: 40px; padding-right: 48px; }
+  #upcard.sh-sheet > .card-x { position: absolute; top: calc(env(safe-area-inset-top, 0px) + 18px); right: calc(env(safe-area-inset-right, 0px) + 12px); width: 44px; height: 44px; font-size: 30px; }
+  .sh-sheet .sh-form { gap: 18px; }
+  .sh-sheet input[type="text"] { font-size: 16px; padding: 13px 14px; }   /* under 16 px iOS zooms in on a tap */
+  .sh-sheet .upcard-opt { font-size: 15px; }
+  .sh-sheet .sh-hint { font-size: 13px; margin-top: -10px; }
+  .sh-sheet .upcard-row .btn { flex: 1; padding: 13px 14px; font-size: 15px; }
+  .sh-sheet .sh-enter { flex: 1 1 100%; font-size: 15px; }
+  .sh-sheet .sh-dl { padding-top: 16px; }
+  .sh-sheet .sh-dl button { padding: 11px 10px; }
+  /* its messages (a failed upload, a blocked sign-in) still have to be read */
+  .stage:has(> #upcard.sh-sheet) > #hud { display: block !important; position: fixed; z-index: 61; }
+}
 
 /* ── avatar mode (app/avatar) ─────────────────────────────────────────────── */
 /* the avatar route, on the start-training card (above the Start row) */

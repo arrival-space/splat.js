@@ -98,6 +98,9 @@ async function run(name, path, { noise = 0.3, maxAte, maxScale, late = 0 }) {
     const { R, t } = s;
     got.push({ ok: s.state === TRACKING && s.segment === 0, C: [-(R[0] * t[0] + R[3] * t[1] + R[6] * t[2]), -(R[1] * t[0] + R[4] * t[1] + R[7] * t[2]), -(R[2] * t[0] + R[5] * t[1] + R[8] * t[2])] });
   }
+  // what R is off a rotation must not grow along the walk (it doubled per keyframe until 2026-12-22)
+  const off = Math.max(...tr.keyframes.map(({ R }) => Math.abs(Math.hypot(R[0], R[1], R[2]) - 1) + Math.abs(R[0] * R[3] + R[1] * R[4] + R[2] * R[5])));
+  assert(off < 1e-9, `${name}: after ${tr.keyframes.length} keyframes a pose is ${off.toExponential(1)} off a rotation`);
   const idx = got.map((g, i) => (g.ok ? i : -1)).filter((i) => i >= 0);
   assert(tr.stats.lost === 0, `${name}: lost the map ${tr.stats.lost} times`);
   assert(idx.length > 0.85 * path.length, `${name}: a pose on only ${idx.length} of ${path.length} frames`);
@@ -113,6 +116,17 @@ async function run(name, path, { noise = 0.3, maxAte, maxScale, late = 0 }) {
   const drift = Math.max(...scales) / Math.min(...scales);
   assert(ate <= maxAte, `${name}: ATE ${ate.toFixed(2)} % of the path (scales ${scales.map((v) => v.toFixed(2)).join(' ')})`);
   assert(drift <= maxScale, `${name}: scale drifts x${drift.toFixed(2)} along the walk (${scales.map((v) => v.toFixed(2)).join(' ')})`);
+  // the adjustment at the end: no lens distortion here to find, and the walk no worse
+  const at = tr.keyframes.map((k) => k.frame - 1), error = () => {
+    const p = tr.keyframes.map(({ R, t }) => [0, 1, 2].map((k) => -(R[k] * t[0] + R[3 + k] * t[1] + R[6 + k] * t[2]))), q = at.map((f) => path[f].C), M = align(p, q);
+    return 100 * Math.sqrt(p.reduce((s, v, k) => s + dist(M.map(v), q[k]) ** 2, 0) / p.length) / len;
+  };
+  const before = error();
+  for (const w of waiting.splice(0)) w.give();
+  tr.adjust = async (problem, opts) => ({ ...await bundleAdjust(problem, opts), cams: problem.cams, points: problem.points });
+  const lens = await tr.settle(), after = error();
+  assert(lens && Math.abs(lens.k1) < 0.03, `${name}: settled with k1 ${lens && lens.k1}`);
+  assert(after <= before + 0.05, `${name}: settling took the keyframes from ${before.toFixed(2)} to ${after.toFixed(2)} % off`);
   return `${name} ATE ${ate.toFixed(2)}% scale x${drift.toFixed(2)} (${tr.stats.keyframes} kf)`;
 }
 
@@ -133,4 +147,5 @@ const r0 = await run('exact', walk, { noise: 0, maxAte: 0.2, maxScale: 1.02 });
 const r1 = await run('walk', walk, { maxAte: 1.5, maxScale: 1.1 });
 const r2 = await run('walk+pan', walkPan, { maxAte: 2.5, maxScale: 1.15 });
 const r3 = await run('walk, late results', walk, { late: 8, maxAte: 1.5, maxScale: 1.1 });
-console.log(`live tracker ok: ${r0}; ${r1}; ${r2}; ${r3}`);
+const r4 = await run('there and back', [...walk, ...walk.slice().reverse()], { maxAte: 1.5, maxScale: 1.1 });
+console.log(`live tracker ok: ${r0}; ${r1}; ${r2}; ${r3}; ${r4}`);

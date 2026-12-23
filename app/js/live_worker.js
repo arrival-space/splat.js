@@ -40,7 +40,13 @@ const roles = {
     let n = 0, segment = 0, again = false, shutter = new Shutter({ w, h });
     return async ({ type, id, time, rgba, held }) => {
       if (type === 'restart') { again = true; return; }
-      if (type === 'end') { dense.postMessage({ type }); return; }
+      if (type === 'end') {
+        const lens = await tracker.settle(), poses = tracker.keyframes.map(({ R, t }) => ({ R, t }));
+        if (lens) dense.postMessage({ type: 'poses', poses, f: tracker.f, range: tracker.depthRange() });
+        dense.postMessage({ type });
+        postMessage({ type: 'settled', lens: lens && { f: tracker.f, ...lens }, poses, photos: shutter.photos.map((p) => ({ id: p.id, ...anchored(p.at, poses) })) });
+        return;
+      }
       if (again) { again = false; tracker.restart(); }
       const t0 = performance.now(), clock = performance.timeOrigin;   // each thread has its own
       const pix = new Uint8ClampedArray(rgba);
@@ -60,7 +66,8 @@ const roles = {
         const points = tracker.tracks.filter((tk) => tk.pt >= 0 && !tracker.points[tk.pt].bad).map((tk) => tracker.points[tk.pt].X);
         out.shot = shutter.see({ pose: tracker.pose, points, f: tracker.f, focus: sharpness(gray), held }, () => tracker.anchor(), (a) => anchored(a, tracker.keyframes));
         if (out.shot.close) {
-          const { at, soft } = shutter.photos[shutter.photos.length - 1];
+          const photo = shutter.photos[shutter.photos.length - 1], { at, soft } = photo;
+          photo.id = id;
           Object.assign(out.shot, { at, soft });
           if (!soft) dense.postMessage({ type: 'photo', at, range: tracker.depthRange() });
         }
@@ -75,7 +82,7 @@ const roles = {
     port.onmessage = async ({ data: { id, problem, opts } }) => {
       const t0 = performance.now();
       const r = await bundleAdjust(problem, opts);
-      port.postMessage({ id, result: { cams: problem.cams, points: problem.points, f: r.f, rmsBefore: r.rmsBefore, rmsAfter: r.rmsAfter } });
+      port.postMessage({ id, result: { cams: problem.cams, points: problem.points, f: r.f, k1: r.k1, k2: r.k2, rmsBefore: r.rmsBefore, rmsAfter: r.rmsAfter } });
       postMessage({ type: 'adjust', focal: !!opts.refineF, ms: performance.now() - t0 });
     };
   },

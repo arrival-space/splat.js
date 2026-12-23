@@ -275,6 +275,13 @@ export class Session {
         }
       }
     }
+    // photographs that know roughly where they were taken (a live scan, a followed video):
+    // the solve starts from there and cannot come apart where they overlap too little; the
+    // ones without a pose are registered to the rest. MEASURED 2026-12-22 (skulli, 53 % with
+    // a pose): 2.1 dB worse than from scratch, so not below 60 %
+    if (!opts.startPoses && this.frames.filter((f) => f.pose).length >= Math.max(3, 0.6 * this.frames.length)) {
+      opts.startPoses = this.frames.map((f) => f.pose || null);
+    }
     // the GPU matcher shares the session device (created here rather than at
     // seed) — it carries the raised buffer limits big feature sets need
     if (!this.gpu) {

@@ -1,13 +1,15 @@
 // live.js — the live scan screen (live.html; docs/plan-live-capture-2026-12-03.md,
 // phase 2, first step): the place builds up as points, seen from the phone,
 // while the camera walks. It takes its own photographs; what they do not show from
-// here yet is orange, and after Done what they lack from anywhere on the walk. The
-// photographs are then kept on the device (store.js) and the app makes the splat.
+// here yet is orange, and after Done what they lack from anywhere on the walk. Then a
+// first splat from the scan itself can be turned around (preview.js), the photographs
+// are kept on the device (store.js), and the app makes the real one when asked to.
 //
 // This page reads the camera and draws; live_worker.js does the rest.
 import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
 import { saveLastCapture } from './store.js';
+import { startPreview } from './preview.js';
 
 const EDGE = 480;                 // the tracker's frame, long edge
 const ENOUGH = 12;                // photographs for a splat, at least (as for a video in app.js)
@@ -16,6 +18,7 @@ const view = $('view');
 
 const ms = { frame: [], pump: [], track: [], late: [], adjust: [], focal: [], dense: [], find: [], grab: [], jpeg: [], cover: [], there: [], back: [] };
 const at = (a, p) => (a.length ? [...a].sort((x, y) => x - y)[Math.floor(p * (a.length - 1))] : 0);
+const middle = (a) => at(a, 0.5);
 const pair = (a) => `${at(a, 0.5).toFixed(0)}/${at(a, 0.95).toFixed(0)}`;
 
 let cloud, workers, stream, frame = null;      // frame: { w, h, f }
@@ -32,6 +35,8 @@ let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much
 const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, done = false;
 let review = null;                // after Done: { R, pivot, up, yaw, pitch, dist }
+let preview = null, sharpening = false;   // the first splat (preview.js), while it is up · it is still being trained
+let settled = null;               // resolves the wait in finish()
 
 const SAY = {
   start: 'Move slowly sideways',
@@ -175,7 +180,8 @@ const on = {
     const p = photos.find((q) => q.id === m.id);
     if (p) p.blob = m.blob;
   },
-  cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; cloud.cover(m.parts); look(); } if (m.last) stopWorkers(); },
+  cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; cloud.cover(m.parts); look(); } if (m.last) workers.dense.terminate(); },
+  settled(m) { settled(m); workers.track.terminate(); workers.adjust.terminate(); },
   points(m) { ms.dense.push(m.ms); if (m.segment === segment) cloud.add(m, performance.now()); },
   adjust(m) { (m.focal ? ms.focal : ms.adjust).push(m.ms); },
 };
@@ -186,12 +192,14 @@ const on = {
 function look() {
   const tracking = state === 'tracking';
   view.style.opacity = done ? 0 : (!tracking || cameraOn) ? 1 : 0.12;
-  $('cloud').style.opacity = !done && cameraOn ? 0 : 1;
+  $('cloud').style.opacity = done ? (preview && !cameraOn ? 0 : 1) : cameraOn ? 0 : 1;
+  $('first').hidden = !preview || cameraOn;
+  $('numbers').hidden = !$('first').hidden;
   $('photos').hidden = !photos.length;
   $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
-  $('camera').textContent = cameraOn ? 'Points' : 'Camera';
+  $('camera').textContent = done ? (cameraOn ? 'Preview' : 'Points') : cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
-  $('say').textContent = done ? (cloud.count ? 'Orange: not photographed from everywhere you walked' : 'No points yet — reload and walk sideways') : SAY[turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : preview && !cameraOn ? (sharpening ? 'Rough preview, getting sharper' : 'Rough preview') : 'Orange: not photographed from everywhere you walked') : SAY[turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
 }
 
 function drawCorners(corners) {
@@ -207,6 +215,7 @@ function drawCorners(corners) {
   }
 }
 
+const NUMBERS = new URLSearchParams(location.search).has('numbers');   // ?numbers: the tracker's readings, for tests
 function numbers() {
   return `${cloud.count} points · ${keyframes} keyframes · ${lost} lost, ${found} found${gaps.length ? ` after ${gaps.map((s) => s.toFixed(1)).join(', ')} s` : ''}\n${ms.frame.length ? (1000 / at(ms.frame, 0.5)).toFixed(0) : 0} fps · skipped ${skipped.init} before the map, ${skipped.tracking} in it, ${skipped.lost} lost\n` +
     `ms (median/p95): camera ${pair(ms.pump)} · track ${pair(ms.track)} · on screen after ${pair(ms.late)} · to the worker ${pair(ms.there)} · back ${pair(ms.back)}\n` +
@@ -217,7 +226,10 @@ function paint(now) {
   requestAnimationFrame(paint);
   if (!frame) return;
   const p = review ? orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist) : pose;
-  cloud.draw(p, frame, now);
+  if (preview && !cameraOn) {   // drawn when the view moves; while it is trained it refreshes itself
+    const at = JSON.stringify([review, innerWidth, innerHeight]);
+    if (at !== preview.at) { preview.at = at; preview.look(p); }
+  } else cloud.draw(p, frame, now);
 }
 
 function resize() {
@@ -225,54 +237,93 @@ function resize() {
     $(id).width = Math.round(innerWidth * devicePixelRatio);
     $(id).height = Math.round(innerHeight * devicePixelRatio);
   }
+  $('first').width = innerWidth; $('first').height = innerHeight;   // splats do not get better from more pixels
 }
 
 // ---- after Done: look at it from anywhere ----
 
-function finish() {
+async function finish() {
   done = true;
   stream.getTracks().forEach((t) => t.stop());
-  // the last photographs are still being encoded, and the whole walk's cover is asked for
-  if (workers) { workers.track.postMessage({ type: 'end' }); setTimeout(stopWorkers, 3000); }
-  const poses = cloud.poses;
-  if (cloud.count) {
-    const from = pose || poses[poses.length - 1];
-    // up: against the pictures' own down, over the whole walk
-    const up = [0, 0, 0];
-    for (const { R } of poses) for (let k = 0; k < 3; k++) up[k] -= R[3 + k];
-    const n = Math.hypot(...up) || 1, { middle, radius } = cloud.extent();
-    review = { R: from.R, pivot: middle, up: up.map((v) => v / n), yaw: 0, pitch: 0, dist: 3 * radius };
-  }
   drawCorners(null);
-  look();
   $('camera').hidden = $('stop').hidden = true;
-  $('copy').hidden = false;
-  keepPhotos();
+  $('copy').hidden = !NUMBERS;
+  look();
+  if (!cloud.count) return;
+  // from where the phone is, turning about what it looks at
+  review = around(pose || cloud.poses[cloud.poses.length - 1]);
+  // the scan's last adjustment, and with it where each photograph was taken
+  const waiting = new Promise((r) => { settled = r; });
+  workers.track.postMessage({ type: 'end' });
+  const m = await Promise.race([waiting, new Promise((r) => setTimeout(r, 30000))]);
+  let frameNow = { ...frame, k1: 0, k2: 0 };
+  if (m && m.lens) {
+    cloud.poses = m.poses;
+    Object.assign(frame, { f: m.lens.f });
+    frameNow = { ...frame, k1: m.lens.k1, k2: m.lens.k2 };
+    const by = new Map(m.photos.map((p) => [p.id, p]));
+    for (const p of photos) { const q = by.get(p.id); if (q) p.pose = { R: q.R, t: q.t }; }
+  }
+  for (let i = 0; i < 50 && photos.some((p) => !p.blob); i++) await new Promise((r) => setTimeout(r, 100));   // the last are being encoded
+  if (!await keepPhotos()) return;
+  try {
+    await first(frameNow);
+  } catch (e) {   // no WebGPU, no memory: the points stay
+    console.error('preview', e);
+    $('err2').textContent = `No preview here: ${e && e.message}`;
+  }
+}
+
+/** the view from a pose, to be turned about the middle of what it sees */
+function around({ R, t }) {
+  // up: against the pictures' own down, over the whole walk
+  const up = [0, 0, 0];
+  for (const { R } of cloud.poses) for (let k = 0; k < 3; k++) up[k] -= R[3 + k];
+  const n = Math.hypot(...up) || 1, deep = [];
+  for (const { X } of cloud.points(frame.f)) {
+    const [x, y, z] = [0, 3, 6].map((k) => R[k] * X[0] + R[k + 1] * X[1] + R[k + 2] * X[2] + t[k / 3]);
+    if (z > 0 && Math.abs(x / z) * frame.f < frame.w / 4 && Math.abs(y / z) * frame.f < frame.h / 4) deep.push(z);
+  }
+  const dist = middle(deep) || 1;
+  return { R, pivot: [0, 1, 2].map((k) => R[6 + k] * dist - (R[k] * t[0] + R[3 + k] * t[1] + R[6 + k] * t[2])), up: up.map((v) => v / n), yaw: 0, pitch: 0, dist };
+}
+
+/** the first splat, from the scan's own cameras and points */
+async function first(frameNow) {
+  const use = photos.filter((p) => p.blob && p.pose);
+  if (use.length < ENOUGH) return;
+  sharpening = true;
+  const p = await startPreview($('first'), { photos: use.map((q) => ({ blob: q.blob, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
+    onDone: () => { sharpening = false; look(); },
+    onLost: () => { preview = null; look(); },
+  });
+  preview = p;
+  cameraOn = false;
+  $('camera').hidden = false;
+  look();
 }
 
 /** the photographs into the app's "last capture", where app.js (?capture=1) takes them from */
 async function keepPhotos() {
   const go = $('splat');
-  if (photos.length < ENOUGH) { $('err2').textContent = `${photos.length} photos are too few for a splat. Reload and walk further.`; return; }
+  if (photos.length < ENOUGH) { $('err2').textContent = `${photos.length} photos are too few for a splat. Reload and walk further.`; return false; }
   go.hidden = false; go.disabled = true;
   go.textContent = `Saving ${photos.length} photos …`;
-  for (let i = 0; i < 50 && photos.some((p) => !p.blob); i++) await new Promise((r) => setTimeout(r, 100));   // the last are being encoded
-  // the focal length the scan arrived at, as the 35 mm-equivalent a photograph's EXIF would give
+  // what the scan knows goes along: the focal length, as the 35 mm-equivalent a photograph's
+  // EXIF would give, and where each was taken. The solve starts from both.
   const { w, h, f } = frame, exif = { f35: f * 43.27 / Math.hypot(w, h) };
-  const files = photos.filter((p) => p.blob).map((p, i) => ({ name: `scan_${String(i + 1).padStart(4, '0')}.jpg`, blob: p.blob, exif }));
+  const files = photos.filter((p) => p.blob).map((p, i) => ({ name: `scan_${String(i + 1).padStart(4, '0')}.jpg`, blob: p.blob, exif, pose: p.pose }));
   try {
     await saveLastCapture({ kind: 'video', created: Date.now(), files });
     go.textContent = 'Make the splat';
     go.disabled = false;
+    return true;
   } catch (e) {
     console.error('save', e);
     go.hidden = true;
     $('err2').textContent = `This browser does not keep the photos: ${e && e.message}`;
+    return false;
   }
-}
-
-function stopWorkers() {
-  for (const k of ['track', 'adjust', 'dense']) workers[k].terminate();
 }
 
 function dragging() {
@@ -315,7 +366,7 @@ async function start() {
   $('bottom').hidden = false;
   look();
   view.requestVideoFrameCallback(onVideoFrame);
-  setInterval(() => { $('numbers').textContent = numbers(); }, 500);
+  if (NUMBERS) setInterval(() => { $('numbers').textContent = numbers(); }, 500);
 }
 
 $('go').addEventListener('click', async () => {
@@ -333,7 +384,7 @@ $('go').addEventListener('click', async () => {
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('again').addEventListener('click', () => workers.track.postMessage({ type: 'restart' }));
 $('stop').addEventListener('click', finish);
-$('splat').addEventListener('click', () => { location.href = 'index.html?capture=1'; });
+$('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = 'index.html?capture=1'; });   // the app needs the GPU to itself
 $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
   try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }

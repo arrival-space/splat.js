@@ -33,6 +33,11 @@ test('own-video run: extract frames, solve, train', async ({ page }) => {
   // the WebCodecs engine is expected here (Chromium); the element path is the fallback
   expect(logs.some((l) => /frames @|scored \d+ frames/.test(l))).toBeTruthy();
 
+  // the live tracker (src/live/track_video.js) ran over it, and gave up: these are photographs
+  // strung together, the camera leaps between them. The run then goes on without its poses.
+  expect(logs.some((l) => /camera followed through \d+ frames/.test(l) && /not used/.test(l))).toBeTruthy();
+  expect(await page.evaluate(() => window.__splat.preset.files.some((f) => f.pose))).toBeFalsy();
+
   await page.evaluate(() => document.getElementById('btn-go').click());
   await page.waitForFunction(() => window.__splat.state === 'done', null, { timeout: 240_000 });
   const done = await page.evaluate(() => ({ iter: window.__splat.iter, splats: window.__splat.splats, psnr: window.__splat.psnrTrain }));

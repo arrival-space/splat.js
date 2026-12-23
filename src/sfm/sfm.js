@@ -812,6 +812,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // allowed: an optional Set of image indices — the focal search registers a
   // subsample (every k-th photo, <= 48) since it only ranks focals; the final
   // pass registers everything
+  let startFrom = opts.startPoses || null;
   async function runGeometry(fScale, verbose, withBA = false, initSkip = 0, allowed = null) {
     const vlog = verbose ? log : () => {};
     const rng = makeRng(1234567);
@@ -1213,8 +1214,32 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       await tick();
     }
 
+    // ---- poses known roughly beforehand (opts.startPoses: [{ R, t } | null] per image) ----
+    // Every photograph at once, then the same adjustments as below. One whose
+    // features do not agree with its pose is taken out again and registered from the
+    // others like in any solve.
+    const started = !useGlobal && withBA && startFrom;
+    if (started) {
+      startFrom.forEach((p, i) => { if (p) { poses[i] = { R: Array.from(p.R), t: Array.from(p.t) }; registered.add(i); } });
+      const given = registered.size;
+      for (const tr of tracks) triangulateTrack(tr);
+      globalRefine(2);
+      for (const img of [...registered]) {
+        const seen = corrsFor(img).obj.length;
+        if (seen >= 20) continue;
+        poses[img] = null; registered.delete(img);
+        vlog(`start pose of image ${img} not confirmed (${seen} points)`);
+      }
+      for (const tr of tracks) triangulateTrack(tr);
+      const points = tracks.reduce((s, tr) => s + (tr.X ? 1 : 0), 0);
+      vlog(`started from given poses: ${registered.size} of ${given} confirmed, ${points} points`);
+      if (registered.size < 3 || points < 50) return null;
+      for (const im of registered) ev({ stage: 'register', done: registered.size, total: n, detail: { image: im, R: Array.from(poses[im].R), t: Array.from(poses[im].t), f: K[im].f, cloud: null, points, final: true } });
+      await interimBA();
+    }
+
     const scored = [];
-    for (const p of useGlobal ? [] : candPairs) {
+    for (const p of useGlobal || started ? [] : candPairs) {
       // same-rig faces share a centre: zero baseline, no triangulation —
       // never a seed (the parallax gate below also rejects them, this just
       // saves the RANSAC)
@@ -1259,7 +1284,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       if (k > 0) scored.unshift(...scored.splice(k, 1));
       vlog(`init pair request ${pi0}+${pj0}: ${k >= 0 ? 'ranked first' : 'not a candidate'}`);
     }
-    if (!useGlobal && !scored.length) return null;
+    if (!useGlobal && !started && !scored.length) return null;
 
     let initDone = false;
     // initSkip: start from the k-th ranked pair (init trials, see initTrials)
@@ -1286,7 +1311,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
       initDone = true;
       break;
     }
-    if (!useGlobal && !initDone) return null;
+    if (!useGlobal && !started && !initDone) return null;
 
     // ---- incremental registration ----
     function corrsFor(img) {
@@ -1934,7 +1959,18 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
   // registration (no BA, a second or two each) and the one that places the
   // most cameras (then the lower pixel median) seeds the final pass.
   // opts.initTrials sets the count (default 3; 1 = off).
+  let fromPoses = null;   // what the given poses led to, while a solve from scratch is asked too
   const finalRun = async (scale) => {
+    if (startFrom) {
+      const r = await runGeometry(scale, true, true);
+      if (r && r.cams.length >= 0.6 * n) return r;
+      log(`  from the given poses ${r ? r.cams.length : 0}/${n} cameras — trying from scratch too`);
+      startFrom = null; fromPoses = r;
+    }
+    const r = await scratchRun(scale);
+    return fromPoses && !(r && r.cams.length > fromPoses.cams.length) ? fromPoses : r;
+  };
+  const scratchRun = async (scale) => {
     const trials = n <= (opts.initTrialsUpTo ?? 60) ? (opts.initTrials ?? 3) : 1;   // opts.initTrialsUpTo: the set size up to which init pairs are tried (?inittrialsupto=N)
     if (trials <= 1) return runGeometry(scale, true, true);
     let bestK = 0, bestRes = null;

@@ -146,6 +146,13 @@ export function vnormalize(a) {
   return n > 1e-20 ? vscale(a, 1 / n) : [0, 0, 0];
 }
 
+/** The rotation a matrix has drifted from by rounding: rows made unit and square again. */
+export function m3rot(A) {
+  const x = vnormalize([A[0], A[1], A[2]]), y0 = [A[3], A[4], A[5]];
+  const y = vnormalize(vsub(y0, vscale(x, vdot(x, y0))));
+  return Float64Array.from([...x, ...y, ...vcross(x, y)]);
+}
+
 /** Axis-angle (3-vector) -> rotation matrix. */
 export function rodrigues(w) {
   const th = Math.sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);

@@ -201,6 +201,154 @@ behind it): 82 of 82 placed. A clip with a hand and then a stretch zoomed by 1.3
 got only 43 of 70; the zoom is another focal length, which no walk has, but that it
 is the cause was not checked.
 
+**A pose that stops being a rotation.** `_follow()` and `anchor()` take a transpose for
+the inverse; what R is off a rotation then doubles at every adjustment, and rounding
+(1e-16) is as big as the pose after about 35 keyframes. The scan's turn went up to 36° off
+while 200 points still agreed with it, until a fresh pose search reset it, and the cycle
+began again. Found by holding scan and solve against the phone's gyro (the solve is
+within 0.6° over every stretch). R is now made a rotation again each frame (`m3rot`): 43 frames more than
+1.5° off over 6 frames before, 0 after, two seeds, worst 1.2° and 1.4°. The unit test fails without it. Every scan
+over ~35 keyframes had this, both iPhone ones with a long walk included, and the shutter chose its
+photographs by that pose.
+
+**The scan's own cameras and points instead of the solve?** Asked by the user. 96
+photographs and 12 test frames, 7k iterations, cap 300 k, one run each. A first table
+here was wrong twice: the scan had the fault above, and the test page did not take the
+lens distortion out of photographs whose solve came from a file (−1.5 dB for the solve itself).
+
+| cameras | seed points | dB |
+|---|---|---|
+| the solve | the solve's, 22 k | **28.48** |
+| the solve | the scan's, 38 k, aligned | 27.59 |
+| the scan, everything adjusted once more | the scan's | 25.00 |
+| the scan as it ends | the scan's | 21.30 |
+
+So not instead of the solve, but good enough for a first look, and as the solve's start.
+
+**The iPhone's first own splat** (94 photographs, 5 min, 20.1 dB on its training
+photographs, "not too excited"): its solve came apart. Three stretches (photographs 1-17,
+20-46, 47-94) with jumps of up to 26 median steps between them, where the recorded walk
+has at most 3. `sfm.startPoses` (a photograph's `pose`, from the scan): all cameras at once, then
+the same adjustments; a photograph whose features do not confirm its pose (< 20 points)
+is taken out and registered as usual. Phone tier, same focal hint, photographs taken out at two turns
+to break it the same way:
+
+| photographs | from scratch | from the scan's poses |
+|---|---|---|
+| all 108 | 108, placed in 25 s, 0.028 % off the reference | 108, 11 s, 0.017 % |
+| 14 out | 48 of 94 | **94 of 94** |
+| 26 out | 41 of 82 | **82 of 82** |
+
+The poses have to be the adjusted ones: from the scan as it ends 108 are placed too, but 0.36 % off.
+`tracker.settle()` does that after Done: keyframes only, 10 rounds, 0.9 s in node (with
+the photographs 3.9 s, no better). The gyro itself is not used: the scan gives rotation and position.
+
+**The first splat to turn around** (`app/js/preview.js`): the scan's cameras and points,
+480 px, 3000 iterations, up to 120 k splats, on screen from the first step. In Chrome on the RTX 5080
+up 2.4-3.3 s after Done, trained after about 7 s. "Make the splat" is the full solve and
+training as before: 93 photographs, 28.2 dB on its training photographs, 50 s; with the place lost and found
+twice 81 of 81, 29.1 dB, 44 s. Without WebGPU the points stay. On the user's iPhone it runs
+("so much better" than the first space); its times there are not measured.
+
+**What the full run adds, and what it leaves on the table.** Same recording, 96 photographs, 12 test
+frames, every model drawn at 960 px against the 960 px photograph, one run each, RTX 5080:
+
+| | trained at | SH | iterations | splats | dB |
+|---|---|---|---|---|---|
+| preview | 480 px | 0 | 3 k | 120 k | 24.29 |
+| phone settings today | 480 | 0 | 8 k | 87 k | 27.97 |
+| | 720 | 0 | 8 k | 87 k | 27.92 |
+| | 960 | 0 | 8 k | 87 k | 27.99 |
+| | 480 | 0 | 20 k | 209 k | **29.57** |
+| | 960 | 0 | 20 k | 209 k | 29.79 |
+| | 960 | 1 | 20 k | 209 k | 30.15 |
+
+Iterations (and the splats they have time to grow) carry it, resolution alone gives nothing at 8 k.
+The phone default is unchanged: 20 k is 2.5 times the training steps there, time and heat not measured.
+
+**Share sheet cut off on the phone** (user's screenshot). `#upcard { position: relative }` (for its close
+button) undid `.upcard`'s `fixed`, so the sheet was centred in the stage, and with the downloads in it its top and
+the close button lay under the header: at 393x760 top 20 px, header to 52. Now fixed, below the header, scrolling
+inside; and on touch screens the name is not focused by itself, the keyboard covered half of it. Checked at five
+screen sizes. The live site still has the old rule.
+The header beside it needed 437 px of the phone's 402: Login lay off the screen. Up to 640 px Feedback and Source are
+icons only and the gaps are small; checked at 320, 375, 402 and 700 px, signed out and with a long name.
+Then, the user's idea: on a phone the share sheet is a page of its own and nothing is drawn behind it. With the
+camera flying, GPU submits in 1.5 s go 180 → 0 while it is open → 181 after (402x700; the same at 760x360; the
+desktop keeps its card and goes on drawing). Messages stay on top of it, also from the front page, where phones hide them.
+
+**The scan's tracker on finished videos** (the user: "that should also be possible from a video then?").
+`scratch/vidtrack.mjs`: the live tracker over every frame at 480 px, `settle()`, its poses as `sfm.startPoses` (and its
+focal as the hint) for the sharpest photograph of every 0.22 s. Phone solver and training (quick tier, 480 px, SH 0, 8 k
+iterations), every 10th photograph for testing, judged at 960 px, one run each; solve times with 4 runs sharing the machine:
+
+| clip | placed, today | from the tracker | solve, today | from the tracker | dB, today | from the tracker |
+|---|---|---|---|---|---|---|
+| filip | 77/77 | 77/77 | 57 s | 21 s | 29.19 | 30.04 |
+| tom | 87/87 | 87/87 | 48 s | 21 s | 28.73 | 28.96 |
+| camping | 153/153 | 153/153 | 223 s | 59 s | 25.68 | 25.70 |
+| skulli | 183/273 | **259/273** | 108 s | 141 s | 16.89 | **25.89** (the 16 test frames both placed: 17.07 → **28.07**) |
+
+Where the solve holds today the two agree to 0.01-0.08 % of the path; skulli comes apart today and does not
+from the tracker, although the tracker itself lost its place twice and its last map holds 69 % of the frames.
+Controls on skulli, same training: the tracker's focal alone (`f35`, no poses) places 223/273 at 18.97 dB, so it is the
+poses (on the 12 test frames common to all three: 16.54 today, 17.81 focal, 27.23 poses). The standard tier the desktop uses:
+133/273 and 14.45 dB today, 259/273 and 24.77 dB from the tracker (13 common frames: 14.63 → 26.34). lisa (258 photographs):
+from the tracker 258/258, 168 s, 22.56 dB; from scratch the test's 4-minute limit cut it off, no comparison.
+The tracker needs 12-31 s in node for these clips (one core each), before any use of that time for the rest.
+Of the 27 publicly shared runs 12 are videos; 3 of those look broken by their cameras (12 jumps over 8 median steps; 3 jumps;
+56 of 300 placed). A lower bound, people share what worked.
+
+**In the video upload** (`extractSharpFrames({ track })`, `src/live/track_video.js`). The scan of every frame hands its
+512 px gray to the tracker in a worker (at most 30 fps, 300 frames ahead), which goes on while the user reviews the picks;
+each pick gets its pose (between two frames, interpolated), all of them the tracker's focal. `?track=0` is the upload as
+it was. Files through the app in Chrome, phone settings (quick solve, 480 px, 8 k), RTX 5080, up to 4 runs at once, one each,
+dB = every placed photograph drawn at the training size against itself (`evalCamPsnr`), mean over those both runs placed:
+
+| video | placed, before | with | largest step x median, before | with | dB, before | with | solve, before | with |
+|---|---|---|---|---|---|---|---|---|
+| Lisa, 40 s | 72/140 | **140/140** | 50 | 3.0 | 21.5 | **31.6** | 104 s | 111 s |
+| Tom, 19 s | 65/65 | 65/65 | 22 | 2.3 | 22.7 | **32.1** | 32 s | 21 s |
+| office, 24 s | 106/106 | 106/106 | 5.1 | 2.3 | 24.3 | **30.3** | 104 s | 72 s |
+| camping, 34 s | 119/119 | 119/119 | 11.9 | 4.7 | 23.7 | **27.8** | 82 s | 61 s |
+| Filip, 17 s | 59/59 | 59/59 | - | 2.7 | 30.2 | **34.0** | 48 s | 29 s |
+| skulli, 93 s, started from 53 % | 104/139 | 108/139 | 4.1 | 3.7 | **31.0** | 28.9 | 93 s | 89 s |
+
+All placed and still wrong is the common failure (Tom, office, camping): the count does not show it, the steps do.
+NEGATIVE: starting from a part of the photographs. skulli is lost for a moment at 22 s and from 41 to 60 of 93 s:
+a smooth, defocused side the map has not seen; 73 of 139 picks have a pose, and the solve started from them is
+2.1 dB worse on the same photographs (24 of 104 better). So under 60 % the poses are not used and the upload is as it was. A start that keeps
+under 60 % of the cameras has the solve from scratch run too, and the one with more cameras is kept. The tracker adds
+1-12 s of waiting after the picks are confirmed.
+The app's own "train dB" is a window over the last few photographs, not a mean: 1-2 dB off either way here, not for comparisons.
+
+`settle()` took over 20 s at 700 keyframes (cubic): above 200 only every n-th takes part, the others move with the one before.
+2.7 s for a 2-minute walk; on the 24 s walk every 2nd / 3rd leaves 0.41 / 0.42 % of the path off instead of 0.38 %.
+Not on an edited clip (after a cut the tracker looks for the old place) or a 360 video.
+
+The phone's Capture button opens the scan (`live.html`); a desktop, and the app's own run (`?embed=1`), keep the recorder.
+The tracker's readings on the scan page only with `?numbers`. Front page to finished splat run in Chrome, phone emulation, the
+office recording as the camera: 78 photographs, 78 placed.
+
+**Camping at desktop quality with the tracker: 27.5 dB, the best so far** (12-23; the user: "what is the best score ever?").
+The 113-photo set, every 8th photograph held out (15), 30 k iterations, 1.05 M splats, 1600 px, standard solve, RTX 5080,
+two runs at a time. The poses come from the upload's own path (`extractSharpFrames`, `track`) at the exact times of the
+113 photographs: 101 have one, the first 12 do not and are registered.
+
+| solve | dB, held out (seed 1 / 2) | solve | cameras against the 09-05 solve, first 60 % / last 20 % |
+|---|---|---|---|
+| from scratch | 25.71 / 25.79 | 3.6-3.9 min | 0.03 / 1.63 deg |
+| tracker's poses and focal | **27.37 / 27.54** | 1.3-1.6 min | 0.00 / 0.31 deg |
+| tracker's focal only | 25.81 | 2.3 min | 0.01 / 1.15 deg |
+
+COLMAP's cameras are 0.06 / 0.20 deg from the 09-05 solve, so the bent tail is the solve's error, and it is the poses
+that straighten it, not the focal. The record was 27.15 (09-05, the same recipe; 27.02 retrained). From scratch it no
+longer gets there: 09-10 already 0.78 deg and 25.54. All 113 placed at 0.60 px either way, so neither shows it. What
+changed the solve between 09-05 and 09-10 was not looked for. On the denser set above (every 0.22 s, phone settings) the
+solve from scratch holds and the tracker adds nothing (25.68 / 25.70).
+Not usable: today's training on the saved 09-05 cameras, 25.83 dB; that file keeps 3877 of the points, so the run
+starts from 58 k splats and ends at 430 k.
+
 ## 2026-12-22 (trainer: a fifth off the step, bit for bit, and a last learning-rate decay)
 
 **Speed.** Old and new trainer in one page on the same frozen 1.04 M model

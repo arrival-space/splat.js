@@ -372,6 +372,7 @@ export async function decodeFrames(files, opts = {}) {
       // a caller-supplied exif ({ f35, lens, video }) wins: video frames carry the container's lens data
       if (file.exif) frame.exif = file.exif;
       else if (source instanceof Blob && opts.exif !== false) frame.exif = await readExifFocal(source);
+      if (file.pose) frame.pose = file.pose;   // { R, t } from a live scan: where the solve starts (session.solve)
       out.push(frame);
     } catch (e) {
       log(`skipped ${name}: ${e.message}`);

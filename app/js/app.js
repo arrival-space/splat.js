@@ -353,6 +353,12 @@ function boot() {
     const rb = $('btn-record');
     rb.hidden = false;
     rb.addEventListener('click', async () => {
+      // a phone is walked with: the scan that shows what it has seen (live.html). Not in the
+      // app's own run (?embed=1), which a page change would end
+      if (!EMBED && matchMedia('(pointer: coarse)').matches && 'requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+        location.href = 'live.html';
+        return;
+      }
       try {
         const got = await recordCaptureVideo();
         if (!got) return;
@@ -754,7 +760,8 @@ async function openCaptureSet(rec = null) {
   const files = rec.files.map((e) => {
     const f = new File([e.blob], e.name, { type: e.blob.type || 'image/jpeg' });
     if (e.mask) f.mask = e.mask;   // avatar mode: the person's matte rides with the frame
-    if (e.exif) f.exif = e.exif;   // a live scan measured its focal length (live.js)
+    if (e.exif) f.exif = e.exif;   // a live scan or a followed video measured its focal length…
+    if (e.pose) f.pose = e.pose;   // …and knows where each was taken
     return f;
   });
   // an avatar capture restores as an avatar run (the manifest names the stages done so far)
@@ -1210,17 +1217,18 @@ async function useOwnVideo(file) {
   };
   meter('Reading your video', 'decoding …');
   $('stage').appendChild(card);
-  const LABEL = { scan: 'scoring every frame', capture: 'saving the winners' };
+  const LABEL = { scan: 'scoring every frame', capture: 'saving the winners', track: 'following the camera' };
   let videoMeta = {};
   try {
     const { frames, duration } = await extractSharpFrames(file, {
+      track: new URLSearchParams(location.search).get('track') !== '0',   // the solve starts from where the camera was; ?track=0 without
       thumbs: { width: window.innerWidth <= 560 ? 112 : 224 },   // scan-time thumbnails for the review card's filmstrip and hover preview
       log: (m) => console.log('[video]', m),
       onProgress: (e) => {
         const bar = $('vid-bar');
         if (!bar) return;
         const half = e.stage === 'scan' ? 0 : 50;
-        bar.style.width = `${half + (e.done / e.total) * 50}%`;
+        bar.style.width = e.stage === 'track' ? `${(e.done / e.total) * 100}%` : `${half + (e.done / e.total) * 50}%`;
         $('vid-sub').textContent = `${LABEL[e.stage]} · ${e.done} / ${e.total}`;
       },
       review: async (ctx) => {
@@ -1243,7 +1251,8 @@ async function useOwnVideo(file) {
       const { readVideoMeta } = await import('../../src/io/qtmeta.js');
       const vm = await readVideoMeta(file);
       if (vm.focal35) {
-        for (const f of frames) f.exif = { f35: vm.focal35, lens: vm.lensModel, video: true };
+        // (a followed camera brings the focal that was measured along the way, crop and all)
+        for (const f of frames) f.exif = f.exif || { f35: vm.focal35, lens: vm.lensModel, video: true };
         videoMeta.focal35 = vm.focal35; videoMeta.lens = vm.lensModel;
         console.log(`[video] lens: ${vm.lensModel || '?'} · ${vm.focal35} mm (35 mm-equivalent) · f/${vm.fNumber || '?'} — focal prior for the solve`);
       }
@@ -1257,7 +1266,7 @@ async function useOwnVideo(file) {
     // persist the EXTRACTED frames (small JPEGs), not the raw video
     persistCapture({
       kind: 'video', created: Date.now(),
-      files: frames.map((f) => ({ name: f.name, blob: f.source, ...(f.mask ? { mask: f.mask } : {}) })),
+      files: frames.map((f) => ({ name: f.name, blob: f.source, exif: f.exif, pose: f.pose, ...(f.mask ? { mask: f.mask } : {}) })),
       source: S.avatarSource,   // the clip's name and size, for an avatar manifest later
       ...(S.avatar ? { avatar: S.avatar } : {}),
     });
@@ -3833,7 +3842,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
   // no live session required
   document.getElementById('upcard')?.remove();
   const card = document.createElement('div');
-  card.className = 'upcard';
+  card.className = 'upcard sh-sheet';
   card.id = 'upcard';
   // preset photographs already live on public URLs — only own captures
   // need uploading for the viewer-side comparison
@@ -3942,8 +3951,9 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
   const input = card.querySelector('#sh-title');
   input.value = rec ? (rec.name || 'Local Scene')
     : (S.preset.id === '__own' ? 'My splat' : S.preset.name);
-  input.focus();
-  input.select();
+  input.addEventListener('focus', () => input.select(), { once: true });
+  // on a phone the keyboard would cover the sheet before it has been read
+  if (!matchMedia('(any-pointer: coarse)').matches) input.focus();
   const close = () => card.remove();
   card.querySelector('#sh-cancel').addEventListener('click', close);
   // followers are only told about public scenes
@@ -5202,6 +5212,11 @@ function flyStep(dt) {
   if (any) vp.dirty = true;
 }
 
+/** On a phone the share sheet is a page of its own (app.css, the same condition): nothing
+ *  behind it shows, so nothing is drawn, and packing and uploading have the GPU to themselves. */
+const PHONE = matchMedia('(max-width: 640px), (max-height: 480px) and (any-pointer: coarse)');
+const stageCovered = () => PHONE.matches && !!document.getElementById('upcard')?.classList.contains('sh-sheet');
+
 function loop() {
   requestAnimationFrame(loop);
   const now = performance.now();
@@ -5236,8 +5251,8 @@ function loop() {
   }
   // no fade on the photo overlay — it reads as lag on slow devices
   S.fade = S.fadeTo;
-  flyStep(dt);
-  tourStep(dt);
+  const covered = stageCovered();
+  if (!covered) { flyStep(dt); tourStep(dt); }
 
   if (S.walking && S.walker) {
     try { S.walker.step(performance.now() / 1000); }
@@ -5252,7 +5267,7 @@ function loop() {
   }
 
   renderHud();
-  draw();
+  if (!covered) draw();
   if (!$('details').hidden) drawDetail();
 }
 
