@@ -201,19 +201,19 @@ const on = {
 function look() {
   const tracking = state === 'tracking';
   view.style.opacity = done ? 0 : (!tracking || cameraOn) ? 1 : 0.12;
-  $('cloud').style.opacity = done ? (preview && !cameraOn ? 0 : making ? 0.35 : 1) : cameraOn ? 0 : 1;
-  $('first').hidden = !preview || cameraOn;
+  $('cloud').style.opacity = done ? (preview ? 0 : making ? 0.35 : 1) : cameraOn ? 0 : 1;
+  $('first').hidden = !preview;
   $('numbers').hidden = !$('first').hidden;
   $('photos').hidden = !photos.length || !!making;
   $('making').hidden = !making;
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
-  $('camera').hidden = done && (!preview || !!making);
+  $('camera').hidden = done;
   $('fly').hidden = !done || !!making || !path || !!flown;
-  $('improve').hidden = !preview || !!making || cameraOn || preview.improved();
-  $('photos').textContent = `${photos.length} photos${done && preview && !cameraOn ? '' : ` · ${Math.round(100 * share)} % done`}`;
-  $('camera').textContent = done ? (cameraOn ? 'Preview' : 'Points') : cameraOn ? 'Points' : 'Camera';
+  $('improve').hidden = !preview || !!making || preview.improved();
+  $('photos').textContent = `${photos.length} photos${preview ? '' : ` · ${Math.round(100 * share)} % done`}`;
+  $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
-  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : making ? '' : preview && !cameraOn ? 'Rough preview. Drag to look around' : 'Orange: not photographed from everywhere you walked') : SAY[turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
 }
 
 function drawCorners(corners) {
@@ -242,7 +242,7 @@ function paint(now) {
   if (making && preview) progress('Getting sharper', trainFrom + (1 - trainFrom) * preview.trained());
   if (flown) { pose = path.step(Math.min(0.1, (now - flown) / 1000)); flown = now; }
   const p = review ? orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist) : pose;
-  if (preview && !cameraOn) {   // drawn when the view moves; while it is trained it refreshes itself
+  if (preview) {   // drawn when the view moves; while it is trained it refreshes itself
     const at = JSON.stringify([p, innerWidth, innerHeight]);
     if (at !== preview.at) { preview.at = at; preview.look(p); }
   } else cloud.draw(p, frame, now);
@@ -295,7 +295,6 @@ async function finish() {
   stream.getTracks().forEach((t) => t.stop());
   drawCorners(null);
   $('stop').hidden = true;
-  $('leave').hidden = false;
   $('copy').hidden = !NUMBERS;
   cameraOn = false;
   if (!cloud.count) { look(); return; }
@@ -494,10 +493,17 @@ $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
   try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }
 });
-if (EMBED) for (const back of document.querySelectorAll('.back')) back.addEventListener('click', async (e) => {
-  e.preventDefault();
-  leaveHandoff(await readHandoff());
+async function leave() {
+  if (EMBED) leaveHandoff(await readHandoff());
+  else location.href = 'index.html';
+}
+$('leave').addEventListener('click', () => {
+  if (!photos.length) { leave(); return; }
+  $('lost').textContent = kept ? 'What you see here is lost. The photos stay on this device until your next scan.' : 'The scan and its photos are lost.';
+  $('ask').hidden = false;
 });
+$('stay').addEventListener('click', () => { $('ask').hidden = true; });
+$('go-away').addEventListener('click', leave);
 $('topc').addEventListener('click', toComputer);
 if (location.hash.length > 1) connect(location.hash.slice(1));
 addEventListener('resize', resize);

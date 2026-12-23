@@ -18,22 +18,25 @@
   #corners, #first { pointer-events: none; }
   #last { inset: auto auto calc(92px + env(safe-area-inset-bottom)) 16px; width: 34vw; max-width: 180px; height: auto;
     border: 2px solid var(--accent); border-radius: 10px; pointer-events: none; }
-  .top { position: fixed; left: 0; right: 0; top: 0; padding: calc(10px + env(safe-area-inset-top)) 16px 24px; pointer-events: none;
+  .top { position: fixed; left: 0; right: 0; top: 0; padding: calc(10px + env(safe-area-inset-top)) 56px 24px; pointer-events: none;
     background: linear-gradient(rgba(7, 9, 9, .75), rgba(7, 9, 9, 0)); text-align: center; }
   #say { font-size: 17px; font-weight: 600; min-height: 1.45em; }
+  .title { display: flex; justify-content: center; align-items: center; gap: 10px; }
+  #improve { font-size: 14px; padding: 6px 10px; pointer-events: auto; }
   #photos { color: var(--accent); font-weight: 600; }
   #err2 { color: #f2a03f; }
   #numbers { font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre-wrap; }
   .bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 24px 16px calc(18px + env(safe-area-inset-bottom));
     display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; background: linear-gradient(rgba(7, 9, 9, 0), rgba(7, 9, 9, .75)); }
   .btn { font: inherit; color: var(--paper); background: rgba(20, 26, 26, .9); border: 1px solid #2c3636; border-radius: 10px; padding: 12px 18px; white-space: nowrap; }
-  a.btn { text-decoration: none; }
+  #leave { position: fixed; left: calc(4px + env(safe-area-inset-left)); top: calc(2px + env(safe-area-inset-top)); width: 48px; height: 48px; padding: 0;
+    display: grid; place-items: center; background: none; border: 0; color: var(--paper); filter: drop-shadow(0 0 3px #000); }
   .btn-accent { background: var(--accent); color: #06201d; border-color: var(--accent); font-weight: 600; }
   #making { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(300px, 80vw); padding: 16px 18px; border-radius: 14px;
     background: rgba(7, 9, 9, .82); text-align: center; pointer-events: none; }
   #making b { display: block; font-size: 17px; }
   #making span { color: var(--dim); }
-  #making.up { top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); padding: 0; background: none; }
+  #making.up { top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); width: min(300px, 100vw - 112px); padding: 0; background: none; }
   #making.up b { display: none; }
   #making.up span { color: var(--paper); font-weight: 600; }
   #making.up .bar { height: 3px; margin-top: 4px; }
@@ -53,13 +56,11 @@
 <canvas id="first" hidden></canvas>
 <canvas id="corners"></canvas>
 <canvas id="last" hidden></canvas>
-<div class="top"><div id="say"></div><div id="photos" hidden></div><div id="err2"></div><div id="numbers"></div></div>
+<div class="top"><div class="title"><div id="say"></div><button class="btn" id="improve" hidden>Keep improving</button></div><div id="photos" hidden></div><div id="err2"></div><div id="numbers"></div></div>
 <div id="making" role="status" hidden><b>Making the preview</b><span id="step"></span><div class="bar"><i id="bar"></i></div></div>
 <div class="bottom" id="bottom" hidden>
-  <a class="btn back" id="leave" href="index.html" hidden>Back</a>
   <button class="btn" id="camera">Camera</button>
   <button class="btn" id="fly" hidden>Fly around</button>
-  <button class="btn" id="improve" hidden>Keep improving</button>
   <button class="btn" id="again" hidden>Start over</button>
   <button class="btn btn-accent" id="stop">Done</button>
   <button class="btn" id="copy" hidden>Copy numbers</button>
@@ -72,9 +73,17 @@
     <p>The place builds up as points on the screen while you walk, and the phone takes the photos by itself.
       Orange has no photo from where you are yet: keep it in view until it turns. Start by moving sideways, slowly, and keep moving: turning on the spot shows it nothing new. If it loses the place, point back at something it has already seen. After Done it makes a rough preview and flies you through it. <span id="where">The real splat is then made from the photos right here on the phone, and nothing is uploaded.</span></p>
     <button class="btn btn-accent" id="go">Start camera</button>
-    <a class="btn back" href="index.html">Back</a>
     <p id="err" style="color: #f2a03f; margin-top: 14px"></p>
     <p style="font: 11px ui-monospace, Menlo, Consolas, monospace"><span id="ver">dev build</span></p>
+  </div>
+</div>
+<button id="leave" aria-label="Back"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+<div class="card" id="ask" role="alertdialog" aria-labelledby="ask-title" aria-describedby="lost" hidden>
+  <div>
+    <h1 id="ask-title">Leave the scan?</h1>
+    <p id="lost"></p>
+    <button class="btn btn-accent" id="stay">Stay</button>
+    <button class="btn" id="go-away">Leave</button>
   </div>
 </div>
 <script type="module" src="js/live.js"></script>
