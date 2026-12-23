@@ -365,8 +365,10 @@ async function keepPhotos() {
   try {
     await saveLastCapture({ kind: 'video', created: Date.now(), files });
     kept = files;
-    go.textContent = 'Make the splat';
+    go.textContent = 'Train full quality';
     go.disabled = false;
+    $('after').textContent = `Takes a few minutes, then ${EMBED ? 'it is in your Space' : 'you can share it'}`;
+    $('after').hidden = APP;
     if (computer) offerComputer();
     return true;
   } catch (e) {
@@ -379,7 +381,7 @@ async function keepPhotos() {
 
 // ---- the computer whose QR code brought the phone here ----
 
-const TO_COMPUTER = APP ? 'Send to the computer' : 'Solve on the computer';
+const TO_COMPUTER = APP ? 'Send to the computer' : 'Train on the computer';
 
 async function connect(secret) {
   try {
@@ -390,12 +392,12 @@ async function connect(secret) {
       : 'The real splat is then made from the photos right here on the phone, and nothing is uploaded. Or on your computer, which is connected: then they go there encrypted, through our server, which cannot read them and keeps nothing.';
     if (kept) offerComputer();
   } catch (e) {
-    $('where').textContent = `The real splat is then made from the photos right here on the phone, and nothing is uploaded. Your computer is not connected (${e.message}): to solve there, scan a new code on it.`;
+    $('where').textContent = `The real splat is then made from the photos right here on the phone, and nothing is uploaded. Your computer is not connected (${e.message}): to train there, scan a new code on it.`;
   }
 }
 
 function offerComputer() {
-  $('splat').textContent = 'Solve here';
+  $('splat').textContent = 'Train here';
   $('splat').classList.remove('btn-accent');
   $('splat').hidden = APP;
   $('topc').textContent = TO_COMPUTER;

@@ -27,6 +27,7 @@
   #numbers { font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre-wrap; }
   .bottom { position: fixed; left: 0; right: 0; bottom: 0; padding: 24px 16px calc(18px + env(safe-area-inset-bottom));
     display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; background: linear-gradient(rgba(7, 9, 9, 0), rgba(7, 9, 9, .75)); }
+  #after { flex-basis: 100%; margin-top: -4px; text-align: center; font-size: 13px; }
   .btn { font: inherit; color: var(--paper); background: rgba(20, 26, 26, .9); border: 1px solid #2c3636; border-radius: 10px; padding: 12px 18px; white-space: nowrap; }
   #leave { position: fixed; left: calc(4px + env(safe-area-inset-left)); top: calc(2px + env(safe-area-inset-top)); width: 48px; height: 48px; padding: 0;
     display: grid; place-items: center; background: none; border: 0; color: var(--paper); filter: drop-shadow(0 0 3px #000); }
@@ -65,6 +66,7 @@
   <button class="btn" id="copy" hidden>Copy numbers</button>
   <button class="btn btn-accent" id="splat" hidden></button>
   <button class="btn btn-accent" id="topc" hidden></button>
+  <div id="after" hidden></div>
 </div>
 <div class="card" id="start">
   <div>

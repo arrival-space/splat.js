@@ -684,7 +684,7 @@ async function phoneOrHere() {
     onPhone() {
       $('cap-title').textContent = 'Your phone is connected';
       $('cap-code').hidden = $('cap-here').hidden = true;
-      $('cap-say').textContent = 'Scan the place with it. After Done, press Solve on the computer there. Keep this page open.';
+      $('cap-say').textContent = 'Scan the place with it. After Done, press Train on the computer there. Keep this page open.';
     },
     onPhoto(have, of) { $('cap-say').textContent = `Receiving the photos: ${have} of ${of}`; },
   });
