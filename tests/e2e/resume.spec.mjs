@@ -54,13 +54,16 @@ test('pause -> checkpoint -> reload -> resume, model intact and learning', async
   expect(post.n).toBe(pre.n);                  // population survives exactly
   expect(post.dc).toBe(pre.dc);
   expect(post.nonFinite).toBe(0);
-  // live splats stay put (dead ones random-walk under the Langevin noise —
-  // the all-splat maximum is not a stability signal); the scene radius must
-  // come back exactly (resume once fell back to 10: every radius-scaled
-  // quantity was wrong, hidden while the resumed trainer lost its noise)
+  // the scene radius must come back exactly (resume once fell back to 10:
+  // every radius-scaled quantity was wrong, hidden while the resumed trainer
+  // lost its noise)
   expect(post.radius).toBeCloseTo(pre.radius, 3);
-  expect(post.posAliveMax).toBeGreaterThan(pre.posAliveMax * 0.95);
-  expect(post.posAliveMax).toBeLessThan(pre.posAliveMax * 1.05);
+  // every solid splat is still where it was, but for a few steps of drift
+  // (measured: 0.9-1.7 % of the radius); the faint ones random-walk under the
+  // Langevin noise. A run paused inside a refine once came back with its last
+  // 5 % at the origin.
+  const moved = pre.some.map((a, i) => (a.o > 0.2 ? Math.hypot(...a.at.map((v, k) => v - post.some[i].at[k])) / pre.radius : 0));
+  expect(Math.max(...moved)).toBeLessThan(0.05);
   // a few steps of drift are fine; the transparency collapse was 100x
   expect(post.oMean).toBeGreaterThan(pre.oMean * 0.5);
   expect(post.oMean).toBeLessThan(pre.oMean * 2);

@@ -896,8 +896,10 @@ export class Session {
         const r0 = performance.now();
         // awaited: refine reads six buffers and writes them all back — steps
         // submitted meanwhile would be silently rewound by that write-back,
-        // and the six snapshots would come from six different iterations
-        const r = await trainer.refine();
+        // and the six snapshots would come from six different iterations. Under the
+        // lock: a checkpoint read meanwhile got the new splat count with the old splats,
+        // so a run paused in here came back with its last 5 % empty
+        const r = await this._locked(() => trainer.refine());
         if (this.perf) {
           this.perf.marks.push({ t: Math.round(r0), kind: 'refine', iter: trainer.iter,
             ms: Math.round(performance.now() - r0), moved: r.moved, grown: r.grown });
