@@ -9,7 +9,7 @@
 import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
 import { saveLastCapture } from './store.js';
-import { startPreview } from './preview.js';
+import { fit, startPreview } from './preview.js';
 import { flight } from './flight.js';
 import { camCentre } from './viewport.js';
 import { readHandoff, leaveHandoff } from './handoff.js';
@@ -253,7 +253,7 @@ function resize() {
     $(id).width = Math.round(innerWidth * devicePixelRatio);
     $(id).height = Math.round(innerHeight * devicePixelRatio);
   }
-  $('first').width = innerWidth; $('first').height = innerHeight;   // splats do not get better from more pixels
+  fit($('first'));
 }
 
 // ---- after Done: the first splat is made, then flown through ----

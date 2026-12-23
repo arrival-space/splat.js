@@ -13,6 +13,17 @@ const POINTS = 30000;   // of the scan's, three splats each: more add nothing
 const HALF_UNTIL = 0.8;
 const FIRST = 1400;   // steps before it stops: from 1500 on splats are moved and added, and need steps to settle
 
+// The trainer's buffers for the view are made once, for the whole screen either way up:
+// a canvas with more pixels than that hangs the GPU, and the page grows when a phone is
+// turned or the browser's bars go.
+const { width: screenW, height: screenH } = screen;
+
+/** the canvas as large as the page, within what the buffers are made for */
+export function fit(canvas) {
+  const k = Math.min(1, Math.sqrt(screenW * screenH / (innerWidth * innerHeight)));   // splats do not get better from more pixels
+  canvas.width = Math.floor(innerWidth * k); canvas.height = Math.floor(innerHeight * k);
+}
+
 /** photos: [{ blob, R, t }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
  *  cameras' focal length and lens distortion are given in. Draws into `canvas` (WebGPU).
  *  Resolves when there is something to see; onDone after either half. */
@@ -22,7 +33,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
   const session = createSession({
     maxIters: FIRST, holdout: -1, refineEvery: 500, initTarget: 60000, lowMem: true,
     gpuChunkMs: 100, fenceRing: 2, viewEvery: 1000,   // the page stays quick, the view may turn
-    maxViewW: canvas.width, maxViewH: canvas.height,
+    maxViewW: screenW + 32, maxViewH: screenH + 32,   // and a tile or two, for another shape of the same size
     frames: { trainMaxDim: long, featMaxDim: long },
     trainer: { maxIters: iters, shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.05, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25 },
   });

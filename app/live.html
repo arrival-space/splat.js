@@ -21,8 +21,7 @@
   .top { position: fixed; left: 0; right: 0; top: 0; padding: calc(10px + env(safe-area-inset-top)) 56px 24px; pointer-events: none;
     background: linear-gradient(rgba(7, 9, 9, .75), rgba(7, 9, 9, 0)); text-align: center; }
   #say { font-size: 17px; font-weight: 600; min-height: 1.45em; }
-  .title { display: flex; justify-content: center; align-items: center; gap: 10px; }
-  #improve { font-size: 14px; padding: 6px 10px; pointer-events: auto; }
+  #improve { position: absolute; right: calc(6px + env(safe-area-inset-right)); top: calc(6px + env(safe-area-inset-top)); font-size: 13px; padding: 8px 9px; pointer-events: auto; }
   #photos { color: var(--accent); font-weight: 600; }
   #err2 { color: #f2a03f; }
   #numbers { font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre-wrap; }
@@ -56,7 +55,7 @@
 <canvas id="first" hidden></canvas>
 <canvas id="corners"></canvas>
 <canvas id="last" hidden></canvas>
-<div class="top"><div class="title"><div id="say"></div><button class="btn" id="improve" hidden>Keep improving</button></div><div id="photos" hidden></div><div id="err2"></div><div id="numbers"></div></div>
+<div class="top"><div id="say"></div><button class="btn" id="improve" hidden>Keep improving</button><div id="photos" hidden></div><div id="err2"></div><div id="numbers"></div></div>
 <div id="making" role="status" hidden><b>Making the preview</b><span id="step"></span><div class="bar"><i id="bar"></i></div></div>
 <div class="bottom" id="bottom" hidden>
   <button class="btn" id="camera">Camera</button>
