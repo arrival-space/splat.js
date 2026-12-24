@@ -264,10 +264,12 @@ function look() {
   $('more').hidden = !done || making || !rested || !cloud.count;
   $('improve').hidden = !preview || making || preview.improved();
   $('share').hidden = !done || making || !kept || EMBED || APP;
+  const first = computer ? 'topc' : preview && !$('share').hidden ? 'share' : 'splat';   // what to press next
+  for (const id of ['topc', 'share', 'splat']) $(id).classList.toggle('btn-accent', id === first);
   $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
-  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+  $('say').textContent = done ? (making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
 }
 
 function drawCorners(corners) {
@@ -376,7 +378,6 @@ async function finish() {
   drawCorners(null);
   $('copy').hidden = !NUMBERS;
   cameraOn = false;
-  if (!cloud.count) { look(); return; }
   wait.from = performance.now();
   wait.share = 0;
   wait.all = known() * photos.length ** GROWS;
@@ -470,7 +471,6 @@ function around({ R, t }) {
 /** the photographs into the app's store, where app.js (?capture=1) and its start page have them from */
 async function keepPhotos() {
   const go = $('splat');
-  if (photos.length < ENOUGH) { $('err2').textContent = `${photos.length} photos are too few for a splat. Scan more.`; return false; }
   go.hidden = false; go.disabled = true;
   go.textContent = `Saving ${photos.length} photos …`;
   // what the scan knows goes along: the focal length, as the 35 mm-equivalent a photograph's
@@ -507,21 +507,21 @@ async function connect(secret) {
     const send = await phoneSide(secret);
     await send({ hello: true });
     computer = send;
-    $('where').textContent = APP ? 'Then send the photos to your computer, which is connected and makes the real splat. They go encrypted.'
-      : 'The real splat is then made from the photos right here on the phone, and nothing is uploaded. Or on your computer, which is connected: then they go there encrypted, through our server, which cannot read them and keeps nothing.';
+    $('where').textContent = APP ? 'The photos go to your computer, encrypted: it is connected, and makes the splat.'
+      : 'The photos stay on this phone, or go to your computer, which is connected: encrypted, through our server, which cannot read them and keeps nothing.';
     if (kept) offerComputer();
     else offerLast(await loadLastCapture());
   } catch (e) {
-    $('where').textContent = `The real splat is then made from the photos right here on the phone, and nothing is uploaded. Your computer is not connected (${e.message}): to train there, scan a new code on it.`;
+    $('where').textContent = `The photos stay on this phone. Your computer is not connected (${e.message}): to train there, scan a new code on it.`;
   }
 }
 
 function offerComputer() {
   $('splat').textContent = 'Train here';
-  $('splat').classList.remove('btn-accent');
   $('splat').hidden = APP;
   $('topc').textContent = TO_COMPUTER;
   $('topc').hidden = false;
+  look();
 }
 
 /** before a new scan: the one this phone still has can go to the computer instead */
@@ -570,7 +570,7 @@ function openShare() {
   $('sh-title').value = $('sh-title').value || `Scan, ${new Date(created).toLocaleDateString([], { day: 'numeric', month: 'long' })}`;
   $('sh-err').textContent = '';
   $('sharing').hidden = false;
-  pack();
+  pack().then(() => { if (packed && packed.sog && !link && !linking) makeLink($('sh-go'), hasToken()); });
 }
 
 /** Made before the button can be pressed: signing in opens another tab, and a phone may
@@ -597,8 +597,9 @@ function sayShare() {
   $('sh-done').hidden = !link;
   $('sh-send').hidden = !navigator.share;
   go.disabled = !ready;
-  go.hidden = $('sh-title').hidden = !!link && link.of === packed;
-  go.textContent = !ready ? 'One moment …' : !link ? 'Get the link' : mine && !link.shut ? 'Show this one under the link' : 'Get a new link';
+  const renamed = !!link && link.title !== $('sh-title').value.trim();
+  go.hidden = !!link && link.of === packed && !renamed;
+  go.textContent = !ready ? 'One moment …' : !link ? 'Get the link' : !mine || link.shut ? 'Get a new link' : renamed ? 'Change the name' : 'Show this one under the link';
   keep.hidden = !ready || !!mine || (hasToken() && !link);
   keep.textContent = hasToken() ? 'Keep it in my account' : 'Log in to keep it';
   $('sh-say').textContent = `Anyone with the link can look around in it, without an account. ${link && link.instead ? 'This is a new link: the first one may stop working. ' : ''}${
@@ -619,7 +620,7 @@ async function makeLink(go, inAccount) {
     const about = { ...of, recon, title, onStatus };
     const made = inAccount ? await shareCreation({}, of.sog, { ...about, popup, update: was && !was.guest && was.spaceId }) : await shareAsGuest(of.sog, about);
     if (scan === created) {   // not started over meanwhile
-      link = { ...made, of, guest: !inAccount, instead: !!was && was.guest };
+      link = { ...made, of, title, guest: !inAccount, instead: !!was && was.guest };
       if (was && was.shut && !was.guest) Object.assign(link, { shut: true, link: made.files });
       $('sh-url').value = link.link;
       $('sh-copy').textContent = 'Copy link';
@@ -732,7 +733,10 @@ $('go').addEventListener('click', async () => {
     requestAnimationFrame(paint);
   } catch (e) {
     console.error(e);
-    $('err').textContent = `Cannot start: ${e.message}`;
+    const denied = e.name === 'NotAllowedError';
+    $('err').textContent = denied ? 'The camera is not allowed. Try again and tap Allow. If it does not ask, allow the camera in the browser\'s settings for this page, beside the address.'
+      : !navigator.mediaDevices || !view.requestVideoFrameCallback ? 'This browser cannot scan. Open this page in Safari or Chrome.' : `Cannot start: ${e.message}`;
+    if (denied) { $('go').textContent = 'Try again'; $('go').onclick = () => location.reload(); }   // it only asks again after a reload
     $('go').disabled = false;
   }
 });
@@ -746,11 +750,16 @@ $('sh-go').addEventListener('click', () => makeLink($('sh-go'), hasToken()));
 $('sh-keep').addEventListener('click', () => makeLink($('sh-keep'), true));
 onLogin(() => { $('sh-err').textContent = ''; sayShare(); });
 $('sh-copy').addEventListener('click', copyLink);
+$('sh-title').addEventListener('input', sayShare);
 $('sh-send').addEventListener('click', () => navigator.share({ title: $('sh-title').value, url: link.link }).catch(() => {}));
 $('begin').addEventListener('click', begin);
 $('lens').addEventListener('click', changeLens);
 $('again').addEventListener('click', lineUp);
-$('stop').addEventListener('click', finish);
+$('stop').addEventListener('click', () => {
+  if (photos.length >= ENOUGH && cloud.count) { finish(); return; }
+  $('err2').textContent = 'Not enough photos yet. Keep moving, slowly and sideways.';
+  setTimeout(() => { $('err2').textContent = ''; }, 5000);
+});
 $('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
 $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
@@ -772,6 +781,7 @@ $('leave').addEventListener('click', () => {
 $('stay').addEventListener('click', () => { $('ask').hidden = true; });
 $('go-away').addEventListener('click', leave);
 $('topc').addEventListener('click', sendKept);
+Promise.resolve(navigator.gpu?.requestAdapter()).catch(() => null).then((gpu) => { if (!gpu) $('err').textContent = 'This browser can take the photos, but not make the splat: it has no WebGPU. On an iPhone that needs iOS 26, on Android Chrome.'; });
 if (location.hash.length > 1) connect(location.hash.slice(1));
 addEventListener('resize', resize);
 resize();

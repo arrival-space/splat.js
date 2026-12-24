@@ -77,6 +77,7 @@ export class Viewport {
     this.w = 1; this.h = 1;
     this.enabled = true;
     this.freeF = null;          // focal carried over when leaving a frame pose
+    this.photo = null;          // a camera the free view shows no more than (focal)
     this.onLeave = null;        // called when a drag pulls off a frame pose
     this._bind();
   }
@@ -161,7 +162,7 @@ export class Viewport {
           this.target[0] - fwd[0] * this.dist,
           this.target[1] - fwd[1] * this.dist,
           this.target[2] - fwd[2] * this.dist];
-        const f = this.freeF || Math.min(this.w, this.h) * 0.86;
+        const f = this.focal();
         this.yaw -= dx / f;
         this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch + dy / f));
         const { fwd: f2 } = this._basis();
@@ -233,6 +234,7 @@ export class Viewport {
   /** scene = { xyz: Float32Array, rgb: Uint8Array|Float, center, radius } */
   setScene(scene) {
     this.scene = scene;
+    this.photo = null;
     this.n = scene.xyz ? scene.xyz.length / 3 : 0;
     this.frameScene();
   }
@@ -418,7 +420,7 @@ export class Viewport {
       this.target[0] - fwd[0] * this.dist,
       this.target[1] - fwd[1] * this.dist,
       this.target[2] - fwd[2] * this.dist];
-    const f = this.freeF || Math.min(this.w, this.h) * 0.86;
+    const f = this.focal();
     const nx = (px - this.w / 2) / f, ny = (py - this.h / 2) / f;
     let dir = [0, 1, 2].map((i) => fwd[i] + right[i] * nx + down[i] * ny);
     const m = Math.hypot(dir[0], dir[1], dir[2]) || 1;
@@ -455,7 +457,7 @@ export class Viewport {
       this.target[0] - fwd[0] * this.dist,
       this.target[1] - fwd[1] * this.dist,
       this.target[2] - fwd[2] * this.dist];
-    const f = this.freeF || Math.min(this.w, this.h) * 0.86;
+    const f = this.focal();
     const nx = (px - this.w / 2) / f, ny = (py - this.h / 2) / f;
     let dir = [0, 1, 2].map((i) => fwd[i] + right[i] * nx + down[i] * ny);
     const m = Math.hypot(dir[0], dir[1], dir[2]) || 1;
@@ -471,6 +473,14 @@ export class Viewport {
     this.yaw = Math.atan2(dot(dir, A), dot(dir, B));
     this.dist = d;
     this.dirty = true;
+  }
+
+  /** The free view's focal length. A phone held upright would show far more above and below
+   *  than was photographed, and there is nothing there: along its long side the view takes in
+   *  what a photograph does, at most. */
+  focal() {
+    const wide = Math.min(this.w, this.h) * 0.86, p = this.photo;
+    return this.freeF || (p ? Math.max(wide, p.f * Math.max(this.w, this.h) / Math.max(p.w, p.h)) : wide);
   }
 
   /** current free-orbit pose in the trainer's camera shape */
@@ -489,7 +499,7 @@ export class Viewport {
     ];
     return {
       R, t, cx: this.w / 2, cy: this.h / 2,
-      f: this.freeF || Math.min(this.w, this.h) * 0.86,
+      f: this.focal(),
     };
   }
 
@@ -501,7 +511,7 @@ export class Viewport {
       return {
         R: this.pose.R, t: this.pose.t,
         cx: this.w / 2, cy: this.h / 2,
-        f: this.freeF || Math.min(this.w, this.h) * 0.86,
+        f: this.focal(),
       };
     }
     if (!this.lock) return this.freePose();

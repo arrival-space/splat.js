@@ -602,6 +602,8 @@ function boot() {
   }
   const mp = new URLSearchParams(location.search);
   const viewing = mp.get('space') || mp.get('model');
+  // sent by somebody, not opened from the wall: the scene, and little else around it
+  document.documentElement.classList.toggle('bylink', !!viewing && !document.referrer.startsWith(new URL('.', location.href).href));
   if (mp.get('details')) {
     // the sheet's state came with the address (a refresh, or a link sent to
     // someone to read their GPU): open it on that tab — on the wall only the
@@ -641,6 +643,7 @@ function boot() {
   else if (mp.get('space')) restoreShared(mp.get('space'));
   else if (mp.get('model')) restoreSession({ url: mp.get('model'), reconUrl: mp.get('recon') });
   else mountWall();
+  if (mp.has('phone')) phoneOrHere();   // Make your own, on a computer
   // ?admin: the community moderation sheet over the home wall
   if (mp.has('admin')) {
     import('./admin.js').then(({ adminDashboard }) => adminDashboard({
@@ -2160,6 +2163,7 @@ function backToSetup() {
  *  scenes mounted — a bare upload card with no presets is a bug, not a
  *  state. Every path that lands on home goes through here. */
 function showHome() {
+  document.documentElement.classList.remove('bylink');
   $('detail').hidden = true;
   $('start').hidden = false;
   mountWall();
@@ -2720,6 +2724,7 @@ function enterDone() {
   // view of the result, not an abstract overview
   const first = S.scene.cams.find((c) => c.R && c.state !== 'holdout') || S.scene.cams[0];
   if (first && first.R) {
+    vp.photo = first;
     vp.syncTo(first);
     vp.dist *= 1.15;   // stepped back just enough for context
   } else {
@@ -3121,7 +3126,7 @@ function finishRestore(ses, reconJson, nSplats, hasState, gaussians) {
     S.atFrame = -1; S.fadeTo = 0;
     vp.lock = null; vp.freeF = null;
     const first = cams.find((c) => c.R);
-    if (first) { vp.syncTo(first); vp.dist *= 1.15; } else vp.frameScene();
+    if (first) { vp.photo = first; vp.syncTo(first); vp.dist *= 1.15; } else vp.frameScene();
     // first person: the set's flag (stamp or recon) — and the DEFAULT for
     // 360 captures, which are made from inside the scene by construction
     vp.fpv = !!(S.fpvSet || (reconJson && reconJson.fpv) || S.isPanoSet);
@@ -3151,7 +3156,8 @@ function finishRestore(ses, reconJson, nSplats, hasState, gaussians) {
         setTimeout(() => hero.remove(), 700);
       });
     }
-    flash(`Loaded ${fmt(nSplats)} splats — ${S.preset.name}.`, 5000);
+    if (document.documentElement.classList.contains('bylink')) { $('scene-name').textContent = S.share ? S.share.title : S.preset.name; S.flash = null; }
+    else flash(`Loaded ${fmt(nSplats)} splats — ${S.preset.name}.`, 5000);
   } catch (e) {
     console.error(e);
     loadFailed('That model couldn\'t be shown', e.message);
@@ -3342,7 +3348,7 @@ function renderControls() {
   }
 
   const stats = document.createElement('button');
-  stats.className = 'statchip';
+  stats.className = 'statchip rest';
   stats.innerHTML = `<span><b>${fmt(S.splats)}</b> splats</span>` +
     (S.psnrHold != null ? `<span><b>${S.psnrHold.toFixed(1)}</b> dB</span>` : '') +
     '<i>Details ›</i>';
@@ -3385,7 +3391,7 @@ function renderControls() {
   if (S.share) {
     // a shared creation is also a walkable arrival space — one click away
     const enter = document.createElement('a');
-    enter.className = 'cbtn';
+    enter.className = 'cbtn rest';
     enter.href = `https://arrival.space/${encodeURIComponent(S.share.id)}`;
     enter.target = '_blank';
     enter.rel = 'noopener';
@@ -3404,7 +3410,7 @@ function renderControls() {
   if (rj && rj.source && rj.source.urls && rj.source.urls.length && rj.source.urls.every(Boolean)) {
     // the creation carries its photographs — the viewer can become the maker
     const train = document.createElement('button');
-    train.className = 'cbtn accent';
+    train.className = 'cbtn accent rest';
     train.textContent = 'Train';
     train.title = `Solve and train the same ${rj.source.urls.length} photographs right here`;
     train.addEventListener('click', trainFromShare);
@@ -3424,9 +3430,16 @@ function renderControls() {
     const own = document.createElement('a');
     own.className = 'cbtn accent';
     own.id = 'make-own';
-    own.href = canScan() ? 'live.html' : 'index.html';
+    own.href = canScan() ? 'live.html' : matchMedia('(pointer: coarse)').matches ? 'index.html' : 'index.html?phone';
     own.textContent = 'Make your own';
     c.appendChild(own);
+    const more = document.createElement('button');   // the rest, for who came by a link (app.css)
+    more.className = 'iconbtn more';
+    more.title = 'More';
+    more.setAttribute('aria-label', 'More');
+    more.textContent = '⋯';
+    more.addEventListener('click', () => c.classList.toggle('all'));
+    c.appendChild(more);
   }
 }
 
@@ -3879,6 +3892,7 @@ function buildExport() {
     wrap.innerHTML = `<button class="cbtn accent btn-share" title="Share this scene">${SHARE_ICON}Share</button>`;
     wrap.querySelector('button').addEventListener('click', () => shareDialog(null, { link: true }));
   } else if (S.restored && !own) {
+    wrap.classList.add('rest');
     wrap.innerHTML = `<button class="cbtn btn-share" title="Download">${DL_ICON}Download</button>`;
     wrap.querySelector('button').addEventListener('click', () => shareDialog(null, { downloadsOnly: true }));
   } else {
@@ -4796,6 +4810,7 @@ function trainFromShare() {
   // remember where we came from: ‹ and × on the setup card return INTO this
   // scene instead of dumping the visitor on the front page
   S._fromSpace = S.sourceSpace = S.share ? S.share.id : null;
+  document.documentElement.classList.remove('bylink');
   // the SHARE's title names the set — the recon carries the original
   // creator's local set name ("Your photos"), meaningless to this visitor
   const name = (S.share && S.share.title) || rj.name || 'Shared sample';

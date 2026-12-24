@@ -48,6 +48,8 @@
   .card > div { max-width: 460px; }
   .card h1 { font-size: 20px; margin: 0 0 8px; }
   .card p { color: var(--dim); margin: 0 0 14px; }
+  .card ol { margin: 0 0 14px; padding-left: 1.3em; font-size: 17px; }
+  .card li { margin-bottom: 8px; }
   #sharing > div { width: 100%; }
   #sharing h1:not(:first-child) { margin-top: 34px; }
   #sharing input { font: inherit; width: 100%; color: var(--paper); background: rgba(20, 26, 26, .9); border: 1px solid #2c3636; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; user-select: text; -webkit-user-select: text; }
@@ -76,7 +78,7 @@
   <button class="btn" id="again" hidden>Start over</button>
   <button class="btn btn-accent" id="stop">Done</button>
   <button class="btn" id="copy" hidden>Copy numbers</button>
-  <button class="btn btn-accent" id="splat" hidden></button>
+  <button class="btn" id="splat" hidden></button>
   <button class="btn btn-accent" id="topc" hidden></button>
   <button class="btn" id="share" hidden>Share</button>
   <div id="after" hidden></div>
@@ -84,8 +86,12 @@
 <div class="card" id="start">
   <div>
     <h1>Scan a place</h1>
-    <p>The place builds up as points on the screen while you walk, and the phone takes the photos by itself.
-      Orange has no photo from where you are yet: keep it in view until it turns. It asks for the camera, and for the motion sensors to know which way is up. Line up the first view and press Start, then move sideways, slowly, and keep moving: turning on the spot shows it nothing new. If it loses the place, point back at something it has already seen. After Done it makes a rough preview and flies you through it; from there you can scan more. <span id="where">The real splat is then made from the photos right here on the phone, and nothing is uploaded.</span></p>
+    <ol>
+      <li>Walk <b>sideways, slowly</b>. Turning on the spot shows it nothing new.</li>
+      <li>Orange has no photo yet: <b>keep it in view</b> until it turns.</li>
+      <li>Press <b>Done</b>, and fly through your scan.</li>
+    </ol>
+    <p>It asks for the camera, and for the motion sensors to know which way is up. <span id="where">The photos stay on this phone.</span></p>
     <button class="btn btn-accent" id="go">Start camera</button>
     <button class="btn" id="last-scan" style="margin-top: 10px" hidden></button>
     <p id="err" style="color: #f2a03f; margin-top: 14px"></p>

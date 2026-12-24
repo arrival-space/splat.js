@@ -73,6 +73,10 @@ body {
 .embed #btn-new[hidden] { display: inline-flex !important; }
 .embed #gh, .embed #discord, .embed #acct { display: none !important; }
 .embed .brand { cursor: default; }
+/* opened by a link: the scene's name, Share and Make your own; the rest is behind the dots */
+.bylink #btn-new, .bylink #gh, .bylink #discord, .bylink #acct { display: none !important; }
+.bylink .controls:not(.all) .rest, html:not(.bylink) .controls .more, html:not(.bylink) #scene-name { display: none; }
+#scene-name { min-width: 0; flex: 0 1 auto !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--paper); }
 /* the account corner: "Login", or the signed-in visitor's picture and name */
 #acct { display: inline-flex; align-items: center; gap: 7px; }
 #acct .acct-av {

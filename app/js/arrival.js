@@ -67,10 +67,8 @@ function randomString(n) {
  *  Always index.html: the bare /splat-js address loses its query on the way through the CDN. */
 export const appPage = () => new URL('index.html', document.baseURI).href;
 
-/** The link to a shared splat. On arrival.space the server answers it, for the picture and the
- *  title in link previews, and passes on to the app's page; elsewhere it is that page. */
-export const shareLink = (spaceId) => (location.origin === 'https://arrival.space'
-  ? `https://arrival.space/splat-${spaceId}` : `${appPage()}?space=${spaceId}`);
+/** The link to a shared splat. */
+export const shareLink = (spaceId) => `${appPage()}?space=${spaceId}`;
 
 /** RFC 7591 dynamic registration, once per origin+API host. */
 async function getClient() {
