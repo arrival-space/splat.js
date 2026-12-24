@@ -65,6 +65,15 @@ assert(s.state === TRACKING && tr.stats.found === 2, 'not found again from close
 const in_ = Math.hypot(...centre(s).map((v, k) => v - centre(tr.keyframes[i50])[k])) / unit, trueIn = Math.hypot(path[50].C[0] - path[near.frame].C[0], path[near.frame].C[1], 1.05);
 assert(Math.abs(in_ - trueIn) < 0.1, `closer by: found ${in_.toFixed(3)} from keyframe ${i50}, truly ${trueIn.toFixed(3)}`);
 
+// the walk ends (Done), and goes on later from somewhere in its middle, in the same map
+const before = tr.keyframes.length;
+assert(await tr.settle(), 'nothing adjusted at the end of the walk');
+tr.resume();
+let on = 0;
+do { s = await tr.push(render([path[70].C[0], 0.08, -0.1], path[70].yaw)); on++; } while (on < 12 && s.state !== TRACKING);
+for (let i = 0; i < 40; i++) s = await tr.push(render([path[70].C[0] + 0.05 * i, 0.08, -0.1], path[70].yaw - 0.0025 * i));
+assert(s.state === TRACKING && tr.stats.found === 3 && s.segment === 0 && tr.keyframes.length > before, 'the walk does not go on after it was ended');
+
 for (let i = 0; i < 4; i++) await tr.push(new Float32Array(N));
 tr.restart();
 s = await tr.push(render(path[0].C, path[0].yaw));

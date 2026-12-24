@@ -30,6 +30,7 @@ const pair = (a) => `${at(a, 0.5).toFixed(0)}/${at(a, 0.95).toFixed(0)}`;
 
 let cloud, workers, stream, frame = null;      // frame: { w, h, f }
 let wider = null, wide = false;   // the camera with the ultra-wide lens, if there is one: { id, zoom } · it is on
+let tick = 0;                     // the next camera frame's callback
 let pump = null, busy = false, waiting = false, id = 0, last = 0, sent = new Map();
 let state = 'init', segment = 0, pose = null, everTracked = false, lost = 0, found = 0, keyframes = 0;
 let lostAt = 0;                   // when the place was lost, while it is
@@ -43,6 +44,7 @@ let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much
 const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, begun = false, done = false;   // begun: Start was pressed, until then the first view is lined up
 let making = false;               // the first splat is being made or improved
+let rested = false, going = false;   // after Done the tracker is ready to go on · it went on, and looks for the place
 const wait = { from: 0, share: 0, all: 0 };  // until there is something to see: since when · how far it is, 0..1 · seconds in all, 0 until that can be told
 let path = null, flown = 0;       // the camera on the walk's own path (flight.js) · when it last moved, 0: it stands
 let review = null;                // turned by hand: { R, pivot, up, yaw, pitch, dist }
@@ -54,6 +56,7 @@ const SAY = {
   ready: 'Line up the first view',
   start: 'Move slowly sideways',
   lost: 'Lost the place. Go back to this view',
+  going: 'Point at something already scanned',
   turned: 'Turn the phone back the way it was',
   again: 'Starting over. Move slowly sideways',
   tracking: '',
@@ -62,8 +65,7 @@ const SAY = {
 // ---- frames in ----
 
 function onVideoFrame() {
-  if (done) return;
-  view.requestVideoFrameCallback(onVideoFrame);
+  tick = view.requestVideoFrameCallback(onVideoFrame);
   const t = performance.now();
   if (last) ms.frame.push(t - last);
   last = t;
@@ -150,14 +152,21 @@ function showView() {
  *  the scan whatever state it is in, so it waits for neither a frame nor a worker */
 function lineUp() {
   if (workers) for (const k of Object.values(workers)) k.terminate();
-  for (const picture of [best, ...grabs.values()]) if (picture) picture.then((b) => b && b.close());
-  grabs.clear(); sent.clear(); cloud.clear();
-  begun = busy = waiting = want = turned = everTracked = cameraOn = false;
-  state = 'init'; pose = best = nearest = null;
+  dropPictures();
+  sent.clear(); cloud.clear();
+  begun = busy = turned = everTracked = cameraOn = going = false;
+  state = 'init'; pose = nearest = kept = null;
   segment = lost = found = keyframes = share = soft = encoding.n = gaps.length = 0;
   photos = []; views = [];
   drawCorners(null);
   look();
+}
+
+function dropPictures() {
+  for (const picture of [best, ...grabs.values()]) if (picture) picture.then((b) => b && b.close());
+  grabs.clear();
+  best = null;
+  want = waiting = false;
 }
 
 function begin() {
@@ -205,7 +214,7 @@ const on = {
     if (m.segment !== segment) { segment = m.segment; cloud.clear(); photos = []; views = []; share = 0; }
     if (m.lost > lost) { lostAt = now; nearest = null; showView(); }   // it can be found again within the same frame
     if (m.searched && (!nearest || m.searched.agreed - nearest.agreed || m.searched.matched - nearest.matched) > 0) nearest = m.searched;
-    if (m.found > found) gaps.push((now - lostAt) / 1000);
+    if (m.found > found) { gaps.push((now - lostAt) / 1000); if (going) lockExposure(stream.getVideoTracks()[0]).catch(() => {}); going = false; }
     state = m.state; lost = m.lost; found = m.found; keyframes = m.keyframes;
     if (m.key) keepView();
     frame.f = m.f;
@@ -222,8 +231,8 @@ const on = {
     const p = photos.find((q) => q.id === m.id);
     if (p) p.blob = m.blob;
   },
-  cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; cloud.cover(m.parts); look(); } if (m.last) workers.dense.terminate(); },
-  settled(m) { settled(m); workers.track.terminate(); workers.adjust.terminate(); },
+  cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; cloud.cover(m.parts); look(); } },
+  settled(m) { rested = true; settled(m); },
   points(m) { ms.dense.push(m.ms); if (m.segment === segment) cloud.add(m, performance.now()); },
   adjust(m) { (m.focal ? ms.focal : ms.adjust).push(m.ms); },
 };
@@ -245,11 +254,12 @@ function look() {
   $('lens').textContent = wide ? 'Normal lens' : 'Wide lens';
   $('camera').hidden = $('stop').hidden = !begun || done;
   $('fly').hidden = !done || making || !path || !!flown;
+  $('more').hidden = !done || making || !rested || !cloud.count;
   $('improve').hidden = !preview || making || preview.improved();
   $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('last').hidden = $('again').hidden = done || state !== 'lost';
-  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+  $('say').textContent = done ? (!cloud.count ? 'No points yet — reload and walk sideways' : making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
 }
 
 function drawCorners(corners) {
@@ -352,12 +362,14 @@ function improve() {
 
 async function finish() {
   done = true;
+  view.cancelVideoFrameCallback(tick);
   stream.getTracks().forEach((t) => t.stop());
   drawCorners(null);
   $('copy').hidden = !NUMBERS;
   cameraOn = false;
   if (!cloud.count) { look(); return; }
   wait.from = performance.now();
+  wait.share = 0;
   wait.all = known() * photos.length ** GROWS;
   progress('Adjusting the cameras', 0.02);
   toStart();
@@ -396,6 +408,35 @@ async function finish() {
   }
 }
 
+/** Back to the camera: the walk goes on, from wherever it knows the place again, and after
+ *  Done there is a new first splat, of all the photographs. */
+async function scanMore() {
+  $('more').disabled = true;
+  $('err2').textContent = '';
+  try {
+    await openCamera(wide ? { deviceId: { exact: wider.id } } : BACK);
+    if (wide) await zoom(wider.zoom);
+  } catch (e) {
+    console.error('camera', e);
+    stream.getTracks().forEach((t) => t.stop());
+    $('err2').textContent = `Cannot start: ${e.message}`;
+    return;
+  } finally { $('more').disabled = false; }
+  if (preview) preview.stop();
+  preview = review = path = pose = null;
+  flown = 0;
+  done = rested = making = false;
+  going = true;
+  dropPictures();
+  for (const id of ['splat', 'topc', 'share', 'after']) $(id).hidden = true;
+  state = 'lost';
+  showView();
+  workers.track.postMessage({ type: 'resume' });
+  stayAwake();
+  tick = view.requestVideoFrameCallback(onVideoFrame);
+  look();
+}
+
 /** the view stands where the walk began until there is something to fly through */
 function toStart(cams = cloud.poses) {
   path = flight(cams);
@@ -419,7 +460,7 @@ function around({ R, t }) {
 /** the photographs into the app's "last capture", where app.js (?capture=1) takes them from */
 async function keepPhotos() {
   const go = $('splat');
-  if (photos.length < ENOUGH) { $('err2').textContent = `${photos.length} photos are too few for a splat. Reload and walk further.`; return false; }
+  if (photos.length < ENOUGH) { $('err2').textContent = `${photos.length} photos are too few for a splat. Scan more.`; return false; }
   go.hidden = false; go.disabled = true;
   go.textContent = `Saving ${photos.length} photos …`;
   // what the scan knows goes along: the focal length, as the 35 mm-equivalent a photograph's
@@ -430,6 +471,7 @@ async function keepPhotos() {
     const rec = { kind: 'video', created: Date.now(), files };
     await saveLastCapture(rec);
     kept = files;
+    $('share').textContent = 'Share the photos';
     shareButton($('share'), rec, (e) => { $('err2').textContent = `Not packed: ${e.message}`; });
     $('share').hidden = !!(EMBED || APP);
     go.textContent = 'Train full quality';
@@ -506,9 +548,11 @@ async function toComputer(kept, go, err) {
 }
 
 async function sendKept() {
-  $('splat').disabled = true;
-  if (!await toComputer(kept, $('topc'), $('err2'))) $('splat').hidden = false;
-  $('splat').disabled = false;
+  $('splat').disabled = $('more').disabled = true;
+  if (await toComputer(kept, $('topc'), $('err2'))) rested = false;   // it makes the splat of these, more would not get there
+  else $('splat').hidden = false;
+  $('splat').disabled = $('more').disabled = false;
+  look();
 }
 
 /** by hand from here on, from where the flight is */
@@ -545,6 +589,9 @@ function dragging() {
 
 // ---- start ----
 
+const BACK = { facingMode: { ideal: 'environment' } };
+const zoom = (to) => stream.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: to }] });
+
 async function openCamera(which) {
   stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
@@ -572,7 +619,7 @@ async function changeLens() {
       await openCamera({ deviceId: { exact: wide ? wider.from : wider.id } });
       old.getTracks().forEach((t) => t.stop());
     }
-    if (!wide || wider.id === wider.from) await stream.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: wide ? 1 : wider.zoom }] });
+    if (!wide || wider.id === wider.from) await zoom(wide ? 1 : wider.zoom);
     wide = !wide;
   } catch (e) {
     console.error('lens', e);
@@ -583,13 +630,13 @@ async function changeLens() {
 }
 
 async function start() {
-  await openCamera({ facingMode: { ideal: 'environment' } });
+  await openCamera(BACK);
   if (!view.requestVideoFrameCallback) throw new Error('this browser has no requestVideoFrameCallback');
   $('start').hidden = true;
   $('bottom').hidden = false;
   lineUp();
   findWider().catch((e) => console.warn('lens', e));
-  view.requestVideoFrameCallback(onVideoFrame);
+  tick = view.requestVideoFrameCallback(onVideoFrame);
   if (NUMBERS) setInterval(() => { $('numbers').textContent = numbers(); }, 500);
 }
 
@@ -608,6 +655,7 @@ $('go').addEventListener('click', async () => {
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('fly').addEventListener('click', fly);
 $('improve').addEventListener('click', improve);
+$('more').addEventListener('click', scanMore);
 $('begin').addEventListener('click', begin);
 $('lens').addEventListener('click', changeLens);
 $('again').addEventListener('click', lineUp);
@@ -623,7 +671,8 @@ async function leave() {
 }
 $('leave').addEventListener('click', () => {
   if (!photos.length) { leave(); return; }
-  $('lost').textContent = kept ? 'What you see here is lost. The photos stay on this device until your next scan.' : 'The scan and its photos are lost.';
+  const all = kept && kept.length >= photos.filter((p) => p.blob).length;
+  $('lost').textContent = !kept ? 'The scan and its photos are lost.' : `${all ? 'What you see here is' : 'The photos since the preview are'} lost. The ${all ? 'photos' : 'others'} stay on this device until your next scan.`;
   $('ask').hidden = false;
 });
 $('stay').addEventListener('click', () => { $('ask').hidden = true; });

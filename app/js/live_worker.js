@@ -46,6 +46,7 @@ const roles = {
         postMessage({ type: 'settled', lens: lens && { f: tracker.f, ...lens }, poses, photos: shutter.photos.map((p) => ({ id: p.id, ...anchored(p.at, poses) })) });
         return;
       }
+      if (type === 'resume') { tracker.resume(); return; }
       const t0 = performance.now(), clock = performance.timeOrigin;   // each thread has its own
       const pix = new Uint8ClampedArray(rgba);
       const gray = toGray(pix, grays[n++ & 1]);
@@ -93,7 +94,7 @@ const roles = {
     let here = null, later = 0;
     const tell = (here) => {
       const t0 = performance.now(), { share, parts } = cover.state();
-      postMessage({ type: 'cover', segment, share, parts: here ? cover.from(centre(here)) : parts, last: !here, ms: performance.now() - t0 });
+      postMessage({ type: 'cover', segment, share, parts: here ? cover.from(centre(here)) : parts, ms: performance.now() - t0 });
     };
     const soon = (pose) => {   // a few times a second, whatever comes in
       here = pose;

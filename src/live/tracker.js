@@ -130,6 +130,11 @@ export class LiveTracker {
   /** Give up the map; the next frames start a new one. */
   restart() { this._reset(); }
 
+  /** The walk goes on after settle(), from wherever: the place is looked for like a lost one. */
+  resume() { if (this.state === TRACKING) { this.stats.lost++; this._lose(); } }
+
+  _lose() { this.state = LOST; this.since = 0; this.tracks = []; }
+
   /** The present pose as something that stays right when the map is adjusted… */
   anchor() {
     const kf = this.keyframes.length - 1;
@@ -170,9 +175,7 @@ export class LiveTracker {
           this._reset();
           this._init(time);
         } else {
-          this.state = LOST;
-          this.since = 0;
-          this.tracks = [];
+          this._lose();
         }
       }
       if (this.state === LOST) {
