@@ -14,7 +14,7 @@
 //   share link:  <app>/index.html?space=<spaceId>
 //   enter space: https://arrival.space/<spaceId>
 
-import { getToken, api, uploadFile, forgetRevokedToken, storedToken, appPage, API_BASE } from './arrival.js';
+import { getToken, api, uploadFile, asGuest, forgetRevokedToken, storedToken, appPage, API_BASE } from './arrival.js';
 import { buildReconJson } from './session_io.js';
 import { zipStore } from './zip.js';
 
@@ -22,7 +22,9 @@ const API = `${API_BASE}/api/v1`;
 
 /** Publish the current run as a shared arrival space, or with `update` (a space
  *  id) as the new splat of a scene shared before: its link, date, visits and
- *  privacy stay. Returns { spaceId, spaceUrl, link }. */
+ *  privacy stay. Returns { spaceId, spaceUrl, link, files, shut }: files is a link to the
+ *  uploaded splat itself, shut: the account's plan has no "Link Only", so the space stayed
+ *  closed and only that link works. */
 export async function shareCreation(S, sogBlob, {
   title, privacy = 'Link Only', includePhotos = false, informFollowers = false, thumbBlob = null,
   popup = null, onStatus = () => {}, onProgress = () => {}, recon: reconOverride = null,
@@ -122,7 +124,7 @@ export async function shareCreation(S, sogBlob, {
       psnrTest: S.psnrTest ? { psnr: S.psnrTest.psnr, frames: S.psnrTest.frames.length } : null,
     };
     const dB = st.psnrTest ? st.psnrTest.psnr : st.psnrTrain;
-    await api(`/spaces/${spaceId}`, token, {
+    const { planLimited } = (await api(`/spaces/${spaceId}`, token, {
       ...(was ? { title } : { privacy }),
       // a description somebody wrote stays
       ...(was && !was.description.includes(TRAINED) ? {} : {
@@ -146,7 +148,7 @@ export async function shareCreation(S, sogBlob, {
         psnrTrain: st.psnrTrain,
         psnrTest: st.psnrTest,
       },
-    }, 'PUT');
+    }, 'PUT')).data;
 
     // 4b) the space opens on the capture's own flight (WEB-7704). Best-effort:
     //     the share is complete and correct without an intro.
@@ -167,7 +169,8 @@ export async function shareCreation(S, sogBlob, {
       } catch (e) { console.warn('publish registration skipped:', e.message); }
     }
 
-    return { spaceId, spaceUrl, link: shareLink(spaceId) };
+    const files = filesLink(sogUrl, rz.fileUrl);
+    return { spaceId, spaceUrl, link: planLimited ? files : shareLink(spaceId), files, shut: !!planLimited };
   } catch (e) {
     if (forgetRevokedToken(e)) {
       throw new Error('your Arrival.Space key was revoked — press Share again to sign in');
@@ -175,6 +178,18 @@ export async function shareCreation(S, sogBlob, {
     throw e;
   }
 }
+
+/** A link without an account: the splat and its cameras are uploaded, and nobody owns them.
+ *  Nothing promises that they stay. */
+export const shareAsGuest = (sogBlob, recon, { title, onStatus = () => {} }) => asGuest(async (token) => {
+  const slug = title.toLowerCase().replace(/\W+/g, '_');
+  const sog = await uploadFile(sogBlob, `${slug}.sog`, { token, onStatus });
+  const about = await uploadFile(new Blob([JSON.stringify(recon)], { type: 'application/json' }),
+    `${slug}_recon.json`, { token, contentType: 'application/json', onStatus });
+  return { link: filesLink(sog.fileUrl, about.fileUrl) };
+});
+
+const filesLink = (sogUrl, reconUrl) => `${appPage()}?${new URLSearchParams({ model: sogUrl, recon: reconUrl })}`;
 
 const TRAINED = 'splats trained in the browser by Splat.js';
 

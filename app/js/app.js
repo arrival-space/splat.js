@@ -14,7 +14,7 @@ import { recordCaptureVideo, cameraSupported } from './camera.js';
 import { saveCapture, loadLastCapture, listCaptures } from './store.js';
 import { zipStore } from './zip.js';
 import { readCapture, shareButton } from './capture_file.js';
-import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, appPage, API_BASE } from './arrival.js';
+import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, onLogin, appPage, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
@@ -275,7 +275,7 @@ function mountModelCanvas() {
   S._viewKey = '';
 }
 
-// the OAuth popup lands back on this page with ?code= — report and close
+// the login window lands back on this page with ?code=: it logs in and closes
 if (!handleOAuthCallback()) boot();
 
 // ── boot ────────────────────────────────────────────────────────────────────
@@ -5639,6 +5639,7 @@ async function renderAccount() {
 
 function wireAccount() {
   const el = $('acct');
+  onLogin(() => { renderAccount(); mountWall().catch(() => {}); });
   el.addEventListener('click', async () => {
     if (hasToken()) {
       // two presses, like every other irreversible-looking thing here

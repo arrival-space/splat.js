@@ -52,6 +52,9 @@
   #sharing h1:not(:first-child) { margin-top: 34px; }
   #sharing input { font: inherit; width: 100%; color: var(--paper); background: rgba(20, 26, 26, .9); border: 1px solid #2c3636; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; user-select: text; -webkit-user-select: text; }
   #sh-close { position: fixed; right: calc(8px + env(safe-area-inset-right)); top: calc(8px + env(safe-area-inset-top)); font-size: 22px; line-height: 1; padding: 9px 14px; }
+  #sh-keep { margin-top: 12px; }
+  /* the preview is still being made: training would end it */
+  #making:not([hidden]) ~ .bottom #splat, #making:not([hidden]) ~ .bottom #after span { display: none; }
   #sh-err { color: #f2a03f !important; min-height: 1.45em; margin: 6px 0 !important; }
   [hidden] { display: none !important; }
 </style>
@@ -95,7 +98,7 @@
     <button class="btn" id="sh-close" aria-label="Close">&times;</button>
     <div id="sh-preview">
       <h1>A link to the preview</h1>
-      <p id="sh-say">Anyone with the link can look around in it, without an account. The preview goes to your Arrival.Space account, the photos stay here.</p>
+      <p id="sh-say"></p>
       <input id="sh-title" maxlength="80" aria-label="Name" spellcheck="false">
       <button class="btn btn-accent" id="sh-go"></button>
       <div id="sh-done" hidden>
@@ -103,6 +106,7 @@
         <button class="btn btn-accent" id="sh-send">Send …</button>
         <button class="btn" id="sh-copy">Copy link</button>
       </div>
+      <button class="btn" id="sh-keep" hidden></button>
     </div>
     <p id="sh-err"></p>
     <h1>The photos</h1>

@@ -9,7 +9,7 @@
 import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
 import { saveCapture, loadLastCapture } from './store.js';
-import { hasToken } from './arrival.js';
+import { hasToken, onLogin } from './arrival.js';
 import { feelGravity, upNow } from './gravity.js';
 import { upright, stood } from '../../src/upright.js';
 import { shareButton } from './capture_file.js';
@@ -56,7 +56,7 @@ let preview = null;               // the first splat (preview.js), while it is u
 let computer = null, kept = null;  // sends to the computer whose QR code was read (relay.js) · the photographs as stored
 let settled = null;               // resolves the wait in finish()
 let created = 0;                  // when this scan was first kept, its name in the store
-let packed = null, link = null;   // the preview as a file: { sog, … }, or on its way · its link { spaceId, link, of: that file }
+let packed = null, link = null;   // the preview as a file: { sog, … }, or on its way · its link { link, of: that file, spaceId: in an account }
 let linking = false;              // it is on its way to its link
 
 const SAY = {
@@ -356,7 +356,7 @@ function fly() {
 function made() {
   making = false;
   if (preview) preview.at = null;   // drawn once more, now that it is done
-  if (path && !review) fly();
+  if (path) fly();
   else look();
 }
 
@@ -486,7 +486,7 @@ async function keepPhotos() {
     shareButton($('sh-photos'), rec, (e) => { $('sh-err').textContent = `Not packed: ${e.message}`; });
     go.textContent = 'Train full quality';
     go.disabled = false;
-    $('after').textContent = `✓ ${files.length} photos saved on this device. Train them now${EMBED ? ': a few minutes, then it is in your Space' : ', or later from the start page'}.`;
+    $('after').innerHTML = `✓ ${files.length} photos saved on this device.<span> Train them now${EMBED ? ': a few minutes, then it is in your Space' : ', or later from the start page'}.</span>`;
     $('after').hidden = APP;
     if (computer) offerComputer();
     return true;
@@ -592,35 +592,43 @@ async function pack() {
 
 function sayShare() {
   if (linking) return;   // the button tells how far it is
-  const go = $('sh-go'), ready = packed && !!packed.sog;
+  const go = $('sh-go'), keep = $('sh-keep'), ready = packed && !!packed.sog, mine = link && link.spaceId;
   $('sh-preview').hidden = !preview;
   $('sh-done').hidden = !link;
   $('sh-send').hidden = !navigator.share;
   go.disabled = !ready;
   go.hidden = $('sh-title').hidden = !!link && link.of === packed;
-  go.textContent = !ready ? 'One moment …' : link ? 'Show this one under the link' : hasToken() ? 'Get the link' : 'Log in and get the link';
+  go.textContent = !ready ? 'One moment …' : !link ? 'Get the link' : mine && !link.shut ? 'Show this one under the link' : 'Get a new link';
+  keep.hidden = !ready || !!mine || (hasToken() && !link);
+  keep.textContent = hasToken() ? 'Keep it in my account' : 'Log in to keep it';
+  $('sh-say').textContent = `Anyone with the link can look around in it, without an account. ${link && link.instead ? 'This is a new link: the first one may stop working. ' : ''}${
+    mine || hasToken() ? 'The preview goes to your Arrival.Space account, the photos stay here.' : 'The photos stay here. Without a login the preview may be deleted after a while: log in to keep it.'}`;
 }
 
-async function makeLink() {
-  const go = $('sh-go'), of = packed, scan = created, title = $('sh-title').value.trim() || 'Scan';
+/** `go`: the button that was pressed · inAccount: the preview goes into an Arrival.Space account, which may take a login */
+async function makeLink(go, inAccount) {
+  const of = packed, scan = created, was = link, title = $('sh-title').value.trim() || 'Scan', recon = { ...of.recon, name: title };
   // the window has to open within the press
-  const popup = hasToken() ? null : window.open('', 'arrival-oauth', 'width=480,height=720');
-  if (!hasToken() && !popup) { $('sh-err').textContent = 'The login window was blocked. Allow pop-ups for this page and press again.'; return; }
+  const popup = !inAccount || hasToken() ? null : window.open('', 'arrival-oauth', 'width=480,height=720');
+  if (inAccount && !hasToken() && !popup) { $('sh-err').textContent = 'The login window was blocked. Allow pop-ups for this page and press again.'; return; }
   $('sh-err').textContent = '';
-  linking = go.disabled = $('sh-title').disabled = true;
+  linking = $('sh-go').disabled = $('sh-keep').disabled = $('sh-title').disabled = true;
+  const onStatus = (m) => { go.textContent = m; };
   try {
-    const { shareCreation } = await import('./share.js');
-    const made = await shareCreation({}, of.sog, { ...of, recon: { ...of.recon, name: title }, title, popup, update: link && link.spaceId, onStatus: (m) => { go.textContent = m; } });
+    const { shareCreation, shareAsGuest } = await import('./share.js');
+    const made = inAccount ? await shareCreation({}, of.sog, { ...of, recon, title, popup, update: was && was.spaceId, onStatus }) : await shareAsGuest(of.sog, recon, { title, onStatus });
     if (scan === created) {   // not started over meanwhile
-      link = { ...made, of };
+      link = { ...made, of, instead: !!was && !was.spaceId };
+      if (was && was.shut) Object.assign(link, { shut: true, link: made.files });
       $('sh-url').value = link.link;
+      $('sh-copy').textContent = 'Copy link';
     }
   } catch (e) {
     console.error('share', e);
     if (popup && !popup.closed) popup.close();
     $('sh-err').textContent = `No link: ${e.message}`;
   }
-  linking = $('sh-title').disabled = false;
+  linking = $('sh-title').disabled = $('sh-keep').disabled = false;
   sayShare();
 }
 
@@ -733,7 +741,9 @@ $('improve').addEventListener('click', improve);
 $('more').addEventListener('click', scanMore);
 $('share').addEventListener('click', openShare);
 $('sh-close').addEventListener('click', () => { $('sharing').hidden = true; });
-$('sh-go').addEventListener('click', makeLink);
+$('sh-go').addEventListener('click', () => makeLink($('sh-go'), hasToken()));
+$('sh-keep').addEventListener('click', () => makeLink($('sh-keep'), true));
+onLogin(() => { $('sh-err').textContent = ''; sayShare(); });
 $('sh-copy').addEventListener('click', copyLink);
 $('sh-send').addEventListener('click', () => navigator.share({ title: $('sh-title').value, url: link.link }).catch(() => {}));
 $('begin').addEventListener('click', begin);

@@ -17,20 +17,41 @@ const API = `${API_BASE}/api/v1`;
 
 const LS_CLIENT = `arrival_client:${API_BASE}`;
 const LS_TOKEN = `arrival_token:${API_BASE}`;
+const LS_GUEST = `arrival_guest:${API_BASE}`;
+const LS_LOGIN = 'arrival_login';   // the login under way: { base, state, verifier, client }
 
-/** The OAuth popup redirects back to THIS page with ?code=. Call first thing
- *  at boot: in the popup it reports back to the opener and closes; returns
- *  true so the popup skips booting the whole app. */
+/** The login window comes back to THIS page with ?code=. Call first thing at boot: true when
+ *  that is what this page is for. It finishes the login itself and leaves the key where the
+ *  page that asked for it looks: on a phone that page may be gone by now, or the window may
+ *  no longer know it (window.opener). */
 export function handleOAuthCallback() {
-  const q = new URLSearchParams(location.search);
-  if (!q.has('code') || !window.opener) return false;
-  window.opener.postMessage(
-    { type: 'arrival-oauth', code: q.get('code'), state: q.get('state') },
-    location.origin);
-  document.body.innerHTML =
-    '<p style="font: 14px system-ui; color: #cfd8dc; padding: 40px">Signed in — you can close this window.</p>';
-  setTimeout(() => window.close(), 400);
+  const q = new URLSearchParams(location.search), asked = JSON.parse(localStorage.getItem(LS_LOGIN));
+  if (!q.has('code') || !asked || q.get('state') !== asked.state) return false;
+  document.body.innerHTML = '<p style="font: 14px system-ui; color: #cfd8dc; padding: 40px">Logging in …</p>';
+  redeem(asked, q.get('code')).then(() => {
+    window.close();
+    setTimeout(() => location.replace(appPage()), 500);   // it stays open: the start page, logged in
+  }, (e) => { document.body.firstChild.textContent = `Login failed: ${e.message}. Close this window and try again.`; });
   return true;
+}
+
+async function redeem({ base, verifier, client }, code) {
+  localStorage.removeItem(LS_LOGIN);
+  const res = await fetch(`${base}/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: appPage(),
+      client_id: client,
+      code_verifier: verifier,
+    }),
+  });
+  if (!res.ok) throw new Error(`token exchange failed (${res.status})`);
+  const tok = await res.json();
+  if (!tok.access_token) throw new Error('no access token in response');
+  localStorage.setItem(`arrival_token:${base}`, tok.access_token);
 }
 
 const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
@@ -162,41 +183,36 @@ async function signInRoundTrip(onStatus, popup) {
   auth.searchParams.set('state', state);
   auth.searchParams.set('scope', 'mcp:tools');
 
+  localStorage.setItem(LS_LOGIN, JSON.stringify({ base: API_BASE, state, verifier, client: client.client_id }));
   popup.location.href = auth.href;
   onStatus('Sign in to Arrival.Space in the popup …');
 
-  const code = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { cleanup(); reject(new Error('sign-in timed out')); }, 5 * 60_000);
-    const watch = setInterval(() => {
-      if (popup.closed) { cleanup(); reject(new Error('sign-in window was closed')); }
-    }, 800);
-    const onMsg = (e) => {
-      if (e.origin !== location.origin || !e.data || e.data.type !== 'arrival-oauth') return;
-      cleanup();
-      if (e.data.state !== state) { reject(new Error('OAuth state mismatch')); return; }
-      resolve(e.data.code);
-    };
-    const cleanup = () => { clearTimeout(timer); clearInterval(watch); removeEventListener('message', onMsg); };
-    addEventListener('message', onMsg);
-  });
-
-  const res = await fetch(`${API_BASE}/token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: appPage(),
-      client_id: client.client_id,
-      code_verifier: verifier,
-    }),
-  });
-  if (!res.ok) throw new Error(`token exchange failed (${res.status})`);
-  const tok = await res.json();
-  if (!tok.access_token) throw new Error('no access token in response');
-  localStorage.setItem(LS_TOKEN, tok.access_token);
-  return tok.access_token;
+  for (const until = Date.now() + 5 * 60_000; !hasToken();) {   // handleOAuthCallback, in that window
+    if (popup.closed) throw new Error('sign-in window was closed');
+    if (Date.now() > until) throw new Error('sign-in timed out');
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return storedToken();
 }
+
+/** `work(token)` without an account: with an anonymous key, which can upload files and little
+ *  else, one for this browser. */
+export async function asGuest(work) {
+  if (!localStorage.getItem(LS_GUEST)) {
+    const res = await fetch(`${API}/auth/generate-anonymous-key`);
+    if (!res.ok) throw new Error(`no upload without an account now (${res.status})`);
+    localStorage.setItem(LS_GUEST, (await res.json()).data.apiKey);
+  }
+  try {
+    return await work(localStorage.getItem(LS_GUEST));
+  } catch (e) {
+    if (e.auth) localStorage.removeItem(LS_GUEST);   // no longer good: the next try gets another
+    throw e;
+  }
+}
+
+/** `changed` is called when another tab logs in or out */
+export const onLogin = (changed) => addEventListener('storage', (e) => { if (e.key === LS_TOKEN) { mePromise = null; changed(); } });
 
 async function getToken(onStatus, popup) {
   return localStorage.getItem(LS_TOKEN) || signIn(onStatus, popup);
