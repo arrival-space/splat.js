@@ -8,7 +8,8 @@
 // This page reads the camera and draws; live_worker.js does the rest.
 import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
-import { saveLastCapture } from './store.js';
+import { saveLastCapture, loadLastCapture } from './store.js';
+import { shareButton } from './capture_file.js';
 import { fit, startPreview } from './preview.js';
 import { flight } from './flight.js';
 import { camCentre } from './viewport.js';
@@ -426,8 +427,11 @@ async function keepPhotos() {
   const { w, h, f } = frame, exif = { f35: f * 43.27 / Math.hypot(w, h) };
   const files = photos.filter((p) => p.blob).map((p, i) => ({ name: `scan_${String(i + 1).padStart(4, '0')}.jpg`, blob: p.blob, exif, pose: p.pose }));
   try {
-    await saveLastCapture({ kind: 'video', created: Date.now(), files });
+    const rec = { kind: 'video', created: Date.now(), files };
+    await saveLastCapture(rec);
     kept = files;
+    shareButton($('share'), rec, (e) => { $('err2').textContent = `Not packed: ${e.message}`; });
+    $('share').hidden = !!(EMBED || APP);
     go.textContent = 'Train full quality';
     go.disabled = false;
     $('after').textContent = `Takes a few minutes, then ${EMBED ? 'it is in your Space' : 'you can share it'}`;
@@ -454,6 +458,7 @@ async function connect(secret) {
     $('where').textContent = APP ? 'Then send the photos to your computer, which is connected and makes the real splat. They go encrypted.'
       : 'The real splat is then made from the photos right here on the phone, and nothing is uploaded. Or on your computer, which is connected: then they go there encrypted, through our server, which cannot read them and keeps nothing.';
     if (kept) offerComputer();
+    else offerLast(await loadLastCapture());
   } catch (e) {
     $('where').textContent = `The real splat is then made from the photos right here on the phone, and nothing is uploaded. Your computer is not connected (${e.message}): to train there, scan a new code on it.`;
   }
@@ -465,23 +470,44 @@ function offerComputer() {
   $('splat').hidden = APP;
   $('topc').textContent = TO_COMPUTER;
   $('topc').hidden = false;
+  $('share').hidden = true;
 }
 
-async function toComputer() {
-  const go = $('topc'), scan = Date.now();
-  go.disabled = $('splat').disabled = true;
-  $('err2').textContent = '';
+/** before a new scan: the one this phone still has can go to the computer instead */
+function offerLast(rec) {
+  const go = $('last-scan');
+  if (!rec || !rec.files || rec.files.length < 2 || !$('bottom').hidden) return;
+  go.textContent = `Send the last scan · ${rec.files.length} photos`;
+  go.hidden = false;
+  go.onclick = async () => {
+    $('go').hidden = true;
+    $('go').hidden = await toComputer(rec.files, go, $('err'));
+  };
+}
+
+/** true when all of them are there */
+async function toComputer(kept, go, err) {
+  const scan = Date.now(), label = go.textContent;
+  go.disabled = true;
+  err.textContent = '';
   try {
     for (const [i, { blob, ...about }] of kept.entries()) {
       go.textContent = `Sending ${i + 1} of ${kept.length}`;
       await computer({ scan, i, of: kept.length, ...about }, blob);
     }
     go.textContent = 'The computer has it';
+    return true;
   } catch (e) {
-    $('err2').textContent = `Not sent: ${e.message}. The photos are kept here.`;
-    go.textContent = TO_COMPUTER;
-    go.disabled = $('splat').hidden = false;
+    err.textContent = `Not sent: ${e.message}. The photos are kept here.`;
+    go.textContent = label;
+    go.disabled = false;
+    return false;
   }
+}
+
+async function sendKept() {
+  $('splat').disabled = true;
+  if (!await toComputer(kept, $('topc'), $('err2'))) $('splat').hidden = false;
   $('splat').disabled = false;
 }
 
@@ -602,7 +628,7 @@ $('leave').addEventListener('click', () => {
 });
 $('stay').addEventListener('click', () => { $('ask').hidden = true; });
 $('go-away').addEventListener('click', leave);
-$('topc').addEventListener('click', toComputer);
+$('topc').addEventListener('click', sendKept);
 if (location.hash.length > 1) connect(location.hash.slice(1));
 addEventListener('resize', resize);
 resize();

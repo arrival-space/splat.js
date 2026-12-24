@@ -13,6 +13,7 @@ import { extractSharpFrames, isVideoFile } from '../../src/io/video.js';
 import { recordCaptureVideo, cameraSupported } from './camera.js';
 import { saveLastCapture, loadLastCapture } from './store.js';
 import { zipStore } from './zip.js';
+import { readCapture, shareButton } from './capture_file.js';
 import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
@@ -352,7 +353,7 @@ function boot() {
   $('file-input').addEventListener('change', (e) => {
     const files = Array.from(e.target.files);
     e.target.value = '';   // so the same file can be picked again (a cancelled video review, a retry)
-    useOwnPhotos(files);
+    takeFiles(files);
   });
   if (cameraSupported()) {
     const rb = $('btn-record');
@@ -371,15 +372,9 @@ function boot() {
     e.preventDefault(); card.classList.add('drop');
   }));
   ['dragleave', 'dragend'].forEach((t) => card.addEventListener(t, () => card.classList.remove('drop')));
-  card.addEventListener('drop', async (e) => {
+  card.addEventListener('drop', (e) => {
     e.preventDefault(); card.classList.remove('drop');
-    const files = e.dataTransfer.files;
-    // a saved run comes back through the same door as photos
-    if (files.length === 1 && /\.(zip|sog|ply)$/i.test(files[0].name)) {
-      restoreSession({ bytes: new Uint8Array(await files[0].arrayBuffer()) });
-      return;
-    }
-    useOwnPhotos(files);
+    takeFiles(e.dataTransfer.files);
   });
   $('d-close').addEventListener('click', closeDetails);
   $('d-prev').addEventListener('click', () => detailFlip(-1));
@@ -893,6 +888,7 @@ async function lastCaptureTile() {
       open(set);
       if (!WALL_FIRST) showDetail(set);
     } },
+    { label: 'Share photos', act: () => shareCapture(rec) },
     { label: 'Delete', danger: true, act: async () => {
       const { deleteLastCapture } = await import('./store.js');
       await deleteLastCapture();
@@ -1257,6 +1253,40 @@ function persistCapture(rec) {
     console.warn('capture save failed', e);
     return 'failed';
   });
+}
+
+/** what was dropped or picked: photos or a video, a saved run, or a scan somebody shared */
+async function takeFiles(files) {
+  if (files.length !== 1 || !/\.(zip|sog|ply)$/i.test(files[0].name)) { useOwnPhotos(files); return; }
+  if (/zip$/i.test(files[0].name)) {
+    flash('Opening the file …', 60000);
+    const scan = await readCapture(files[0]).catch((e) => { console.warn('not a scan', e); return null; });
+    S.flash = null;
+    if (scan) {
+      persistCapture(scan);
+      const set = await openCaptureSet(scan);
+      open(set);
+      showDetail(set);
+      return;
+    }
+  }
+  restoreSession({ bytes: new Uint8Array(await files[0].arrayBuffer()) });
+}
+
+/** the kept photos as one file, with what a scan knows of them (capture_file.js) */
+function shareCapture(rec) {
+  const c = document.createElement('div');
+  c.className = 'upcard capcard';
+  c.innerHTML = `
+    <button class="card-x" aria-label="Close">&times;</button>
+    <b>Share ${rec.files.length} photos</b>
+    <p class="fine">One file with the photos and what the scan knows of them. To make the splat on a computer, open this page there and drop the file on it, or pick it with Choose photos.</p>
+    <button class="btn btn-accent">Pack the photos</button>`;
+  document.body.appendChild(c);
+  c.querySelector('.card-x').addEventListener('click', () => c.remove());
+  const b = c.querySelector('.btn');
+  shareButton(b, rec, (e) => flash(`Not packed: ${e.message}`, 6000));
+  b.click();
 }
 
 async function useOwnPhotos(list) {
