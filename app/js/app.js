@@ -603,7 +603,7 @@ function boot() {
   const mp = new URLSearchParams(location.search);
   const viewing = mp.get('space') || mp.get('model');
   // sent by somebody, not opened from the wall: the scene, and little else around it
-  document.documentElement.classList.toggle('bylink', !!viewing && !document.referrer.startsWith(new URL('.', location.href).href));
+  document.documentElement.classList.toggle('bylink', !!viewing && !document.referrer.startsWith(new URL('.', document.baseURI).href.slice(0, -1)));
   if (mp.get('details')) {
     // the sheet's state came with the address (a refresh, or a link sent to
     // someone to read their GPU): open it on that tab — on the wall only the
