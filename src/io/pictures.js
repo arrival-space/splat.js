@@ -3,7 +3,7 @@
 // A thousand photographs at full size are six gigabytes; shrunk until they all fit they are
 // 560 px wide and the splat is as blurred. So the photo files stay as they are, the trainer
 // holds as many pictures as fit (trainer.slots), and while it trains the oldest is exchanged
-// for the next one all the time, in an order that shows each as often as the others.
+// for the next one all the time, each as often as the others.
 const WORKERS = 2, PAUSE_MS = 40;   // at most 25 pictures a second: half the time the trainer takes to use them
 
 export class Pictures {
@@ -34,8 +34,11 @@ export class Pictures {
     const { trainer } = this, off = (ci) => ci === trainer.holdout || (trainer.excluded && trainer.excluded.has(ci)) || this.failed.has(ci);
     for (let round = 0; round < 2; round++) {
       while (this.order.length) { const ci = this.order.pop(); if (!off(ci) && trainer.camMeta[ci].offset < 0) return ci; }
-      this.order = trainer.camMeta.map((_, ci) => ci);
-      for (let i = this.order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [this.order[i], this.order[j]] = [this.order[j], this.order[i]]; }
+      // every k-th photograph of the walk, then the ones between: what is on the card shows all of
+      // the place at any time, each part of it by the next neighbour of the one that leaves
+      const n = trainer.camMeta.length, k = Math.max(1, Math.ceil(n / trainer.slots.length)), from = Array.from({ length: k }, (_, i) => i);
+      for (let i = k - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [from[i], from[j]] = [from[j], from[i]]; }
+      this.order = from.flatMap((f) => Array.from({ length: Math.ceil((n - f) / k) }, (_, i) => f + i * k)).reverse();
     }
     return -1;
   }

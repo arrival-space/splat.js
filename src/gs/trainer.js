@@ -283,7 +283,7 @@ export class GSTrainer {
     // memory and loss-read bandwidth, which is what lets full sets fit on
     // phones.
     let total = 0; // in PIXELS
-    const own = images.length && images[cams[0].imgIdx].file, room = own ? images[cams[0].imgIdx].budget / 4 : 0;   // own: pictures that take turns (io/pictures.js)
+    const own = cams.length && images.length && images[cams[0].imgIdx].file, room = own ? images[cams[0].imgIdx].budget / 4 : 0;   // own: pictures that take turns (io/pictures.js)
     this.camMeta = cams.map((c) => {
       const im = images[c.imgIdx];
       const meta = { ...c, w: im.tw, h: im.th, offset: own ? -1 : total };
