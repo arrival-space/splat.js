@@ -358,6 +358,10 @@ function boot() {
   if (cameraSupported()) {
     const rb = $('btn-record');
     rb.hidden = false;
+    if (canScan()) {
+      document.documentElement.classList.add('scans');
+      for (const b of $('upload').querySelectorAll('.btn')) { b.classList.toggle('btn-accent'); b.classList.toggle('btn-outline'); }
+    }
     rb.addEventListener('click', async () => {
       if (canScan()) {
         location.href = S.embed ? 'live.html?embed=1' : 'live.html';
@@ -643,7 +647,7 @@ function boot() {
   else if (mp.get('space')) restoreShared(mp.get('space'));
   else if (mp.get('model')) restoreSession({ url: mp.get('model'), reconUrl: mp.get('recon') });
   else mountWall();
-  if (mp.has('phone')) phoneOrHere();   // Make your own, on a computer
+  if (mp.has('phone')) phoneOrHere();   // Scan yours, on a computer
   // ?admin: the community moderation sheet over the home wall
   if (mp.has('admin')) {
     import('./admin.js').then(({ adminDashboard }) => adminDashboard({
@@ -2163,6 +2167,7 @@ function backToSetup() {
  *  scenes mounted — a bare upload card with no presets is a bug, not a
  *  state. Every path that lands on home goes through here. */
 function showHome() {
+  $('make-own').hidden = true;
   document.documentElement.classList.remove('bylink');
   $('detail').hidden = true;
   $('start').hidden = false;
@@ -3284,6 +3289,9 @@ function renderControls() {
   const c = $('controls');
   c.innerHTML = '';
   const live = S.state === 'train' || S.state === 'done';
+  // came by a link or from the wall: it was made by somebody else
+  $('make-own').hidden = S.state !== 'done' || !S.restored || !!S._localRun;
+  $('make-own').href = canScan() ? 'live.html' : matchMedia('(pointer: coarse)').matches ? 'index.html' : 'index.html?phone';
   c.hidden = !live;
   if (!live) return;
 
@@ -3426,13 +3434,7 @@ function renderControls() {
     c.appendChild(train);
   }
   c.appendChild(buildExport());
-  if (S.restored && !S._localRun) {   // came by a link: it was made by somebody else
-    const own = document.createElement('a');
-    own.className = 'cbtn accent';
-    own.id = 'make-own';
-    own.href = canScan() ? 'live.html' : matchMedia('(pointer: coarse)').matches ? 'index.html' : 'index.html?phone';
-    own.textContent = 'Make your own';
-    c.appendChild(own);
+  if (S.restored && !S._localRun) {
     const more = document.createElement('button');   // the rest, for who came by a link (app.css)
     more.className = 'iconbtn more';
     more.title = 'More';
@@ -3444,7 +3446,7 @@ function renderControls() {
 }
 
 /** a phone is walked with: the scan that shows what it has seen (live.html) */
-const canScan = () => matchMedia('(pointer: coarse)').matches && 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+function canScan() { return matchMedia('(pointer: coarse)').matches && 'requestVideoFrameCallback' in HTMLVideoElement.prototype; }
 
 /** The local-run viewer's Train: continue refining the saved model, or a
  *  fresh solve from the photos in the capture store. */

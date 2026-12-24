@@ -73,7 +73,7 @@ body {
 .embed #btn-new[hidden] { display: inline-flex !important; }
 .embed #gh, .embed #discord, .embed #acct { display: none !important; }
 .embed .brand { cursor: default; }
-/* opened by a link: the scene's name, Share and Make your own; the rest is behind the dots */
+/* opened by a link: the scene's name, Share and Scan yours; the rest is behind the dots */
 .bylink #btn-new, .bylink #gh, .bylink #discord, .bylink #acct { display: none !important; }
 .bylink .controls:not(.all) .rest, html:not(.bylink) .controls .more, html:not(.bylink) #scene-name { display: none; }
 #scene-name { min-width: 0; flex: 0 1 auto !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--paper); }
@@ -86,7 +86,7 @@ body {
   font-size: 10px; font-weight: 700; color: var(--paper);
 }
 #acct.armed { color: #ff8585; }   /* same red the tile menus arm with */
-#btn-new .ai, #acct .ai {
+#btn-new .ai, #acct .ai, #make-own .ai, .upload-btns .ai {
   width: 14px; height: 14px; flex: none;
   fill: none; stroke: currentColor; stroke-width: 1.75;
   stroke-linecap: round; stroke-linejoin: round;
@@ -99,6 +99,7 @@ body {
   .bar > #acct { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
   .bar > #discord, .bar > #gh, .bar > #acct { margin-left: 0; }
   .ghlink span { display: none; }
+  .bar:has(#make-own:not([hidden])) .ghlink { display: none; }
   .ghlink svg { width: 18px; height: 18px; }
 }
 
@@ -199,9 +200,6 @@ body { overflow: hidden; }
   padding: 18px 0 14px; margin-bottom: 16px;
   border: none; border-radius: 12px;
 }
-.upload-txt { flex: 1; }
-.upload b { display: block; font: 600 15px var(--ui); }
-.upload span { display: block; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
 .card-start.drop .upload { background: var(--accent-14); }
 
 .orline {
@@ -738,13 +736,15 @@ body { overflow: hidden; }
 /* the upload box is controls-only now */
 .upload { justify-content: center; }
 .upload-btns { align-items: center; }
+html:not(.scans) .scan, .scans .noscan { display: none; }
+.scans #btn-record { order: -1; }
 
 /* the record dot (kept for when video capture returns) */
 .recdot {
   display: inline-block; width: 8px; height: 8px; border-radius: 50%;
   background: #e5484d; margin-right: 7px; vertical-align: 0;
 }
-.capicon { width: 15px; height: 15px; margin-right: 7px; vertical-align: -3px; }
+.capicon { width: 15px; height: 15px; vertical-align: -3px; }
 
 /* the primary CTA: gradient accent, inner sheen, soft glow, gentle lift —
    modern without theatrics. A CLASS, not an id: the treatment belongs to

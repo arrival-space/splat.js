@@ -23,10 +23,17 @@ const LS_LOGIN = 'arrival_login';   // the login under way: { base, state, verif
 /** The login window comes back to THIS page with ?code=. Call first thing at boot: true when
  *  that is what this page is for. It finishes the login itself and leaves the key where the
  *  page that asked for it looks: on a phone that page may be gone by now, or the window may
- *  no longer know it (window.opener). */
+ *  no longer know it (window.opener). On arrival.space it is a frame in login.html. */
 export function handleOAuthCallback() {
   const q = new URLSearchParams(location.search), asked = JSON.parse(localStorage.getItem(LS_LOGIN));
-  if (!q.has('code') || !asked || q.get('state') !== asked.state) return false;
+  if (!q.has('code')) return false;
+  if (window.parent !== window) {
+    const tell = (failed) => window.parent.postMessage({ failed }, '*');
+    if (asked && q.get('state') === asked.state) redeem(asked, q.get('code')).then(() => tell(), (e) => tell(e.message));
+    else tell('it was not asked for in this browser');
+    return true;
+  }
+  if (!asked || q.get('state') !== asked.state) return false;
   document.body.innerHTML = '<p style="font: 14px system-ui; color: #cfd8dc; padding: 40px">Logging in …</p>';
   redeem(asked, q.get('code')).then(() => {
     window.close();
@@ -43,7 +50,7 @@ async function redeem({ base, verifier, client }, code) {
     body: new URLSearchParams({
       grant_type: 'authorization_code',
       code,
-      redirect_uri: appPage(),
+      redirect_uri: loginPage(),
       client_id: client,
       code_verifier: verifier,
     }),
@@ -67,6 +74,9 @@ function randomString(n) {
  *  Always index.html: the bare /splat-js address loses its query on the way through the CDN. */
 export const appPage = () => new URL('index.html', document.baseURI).href;
 
+/** Where the login window comes back to: on arrival.space a page of another host (login.html says why). */
+const loginPage = () => (location.origin === 'https://arrival.space' ? 'https://ugc.arrival.space/splatjs/login.html' : appPage());
+
 /** The link to a shared splat. */
 export const shareLink = (spaceId) => `${appPage()}?space=${spaceId}`;
 
@@ -75,7 +85,7 @@ async function getClient() {
   const cached = localStorage.getItem(LS_CLIENT);
   if (cached) {
     const c = JSON.parse(cached);
-    if (c.redirect_uris && c.redirect_uris.includes(appPage())) return c;
+    if (c.redirect_uris && c.redirect_uris.includes(loginPage())) return c;
   }
   const res = await fetch(`${API_BASE}/register`, {
     method: 'POST',
@@ -83,7 +93,7 @@ async function getClient() {
     body: JSON.stringify({
       client_name: 'Splat.js',
       client_uri: appPage(),
-      redirect_uris: [appPage()],
+      redirect_uris: [loginPage()],
       grant_types: ['authorization_code'],
       response_types: ['code'],
       token_endpoint_auth_method: 'none',
@@ -179,7 +189,7 @@ async function signInRoundTrip(onStatus, popup) {
 
   const auth = new URL(`${API_BASE}/authorize`);
   auth.searchParams.set('client_id', client.client_id);
-  auth.searchParams.set('redirect_uri', appPage());
+  auth.searchParams.set('redirect_uri', loginPage());
   auth.searchParams.set('response_type', 'code');
   auth.searchParams.set('code_challenge', challenge);
   auth.searchParams.set('code_challenge_method', 'S256');

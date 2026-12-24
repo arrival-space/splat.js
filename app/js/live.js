@@ -268,6 +268,7 @@ function look() {
   for (const id of ['topc', 'share', 'splat']) $(id).classList.toggle('btn-accent', id === first);
   $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
+  $('camera').classList.toggle('points', cameraOn);
   $('last').hidden = $('again').hidden = done || state !== 'lost';
   $('say').textContent = done ? (making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
 }
