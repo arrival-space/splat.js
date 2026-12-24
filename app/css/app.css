@@ -1080,6 +1080,7 @@ a.cbtn { text-decoration: none; }
 .sh-link input { width: 100%; box-sizing: border-box; font-size: 12px; color: var(--muted); }
 /* ...except the publish toggle: the rule above is for the URL field */
 .sh-link input[type="checkbox"] { width: auto; flex: none; }
+.sh-code svg { display: block; width: min(100%, 260px); margin: 0 auto; border-radius: 10px; }
 .sh-manage { cursor: pointer; color: var(--paper); }
 .sh-linkrow { justify-content: flex-end; align-items: center; flex-wrap: wrap; }
 .sh-enter { margin-right: auto; font-size: 13px; }

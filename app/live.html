@@ -54,6 +54,11 @@
   #sharing h1:not(:first-child) { margin-top: 34px; }
   #sharing input { font: inherit; width: 100%; color: var(--paper); background: rgba(20, 26, 26, .9); border: 1px solid #2c3636; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; user-select: text; -webkit-user-select: text; }
   #sh-close { position: fixed; right: calc(8px + env(safe-area-inset-right)); top: calc(8px + env(safe-area-inset-top)); font-size: 22px; line-height: 1; padding: 9px 14px; }
+  #sh-done { display: flex; flex-wrap: wrap; gap: 8px; }
+  #sh-done input { margin-bottom: 4px; }
+  #sh-code { flex-basis: 100%; }
+  #sh-code svg { display: block; width: min(100%, 42vh); margin: 4px auto 0; border-radius: 10px; }
+  #sharing > div { max-height: 100%; overflow-y: auto; }
   #sh-keep { margin-top: 12px; }
   /* the preview is still being made: training would end it */
   #making:not([hidden]) ~ .bottom #splat, #making:not([hidden]) ~ .bottom #after span { display: none; }
@@ -62,7 +67,7 @@
   .btn::before { content: none; display: inline-block; width: 1.25em; height: 1.25em; margin-right: 7px; vertical-align: -.27em; background: currentColor; -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
   .bottom .btn { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; padding: 9px 16px 8px; font-size: 13px; }
   .bottom .btn::before { width: 22px; height: 22px; margin: 0; }
-  #begin::before, #go::before, #camera::before, #lens::before, #fly::before, #more::before, #again::before, #stop::before, #splat::before, #topc::before, #share::before, #sh-go::before, #sh-send::before, #sh-copy::before, #sh-keep::before, #sh-photos::before, #last-scan::before { content: ""; }
+  #begin::before, #go::before, #camera::before, #lens::before, #fly::before, #more::before, #again::before, #stop::before, #splat::before, #topc::before, #share::before, #sh-go::before, #sh-send::before, #sh-copy::before, #sh-qr::before, #sh-keep::before, #sh-photos::before, #last-scan::before { content: ""; }
   #begin { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='9'/><circle cx='12' cy='12' r='4.5' fill='%23000'/></svg>"); }
   #go, #camera { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M4 8.5h3l1.6-2.5h6.8L17 8.5h3a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5a1 1 0 0 1 1-1z'/><circle cx='12' cy='13.3' r='3.4'/></svg>"); }
   #lens { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='9'/><path d='M3.5 9h17M3.5 15h17'/></svg>"); }
@@ -76,6 +81,7 @@
   #sh-go, #sh-copy { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.7-5.7L12 7.1M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.3-1.3'/></svg>"); }
   #sh-send { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M21 3 10 14M21 3l-7 18-4-7-7-4z'/></svg>"); }
   #sh-keep { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='8' r='3.4'/><path d='M4.8 20c.6-3.6 3.6-5.6 7.2-5.6s6.6 2 7.2 5.6'/></svg>"); }
+  #sh-qr { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2M14 19v1M18 18h2v2h-2z'/></svg>"); }
   #camera.points { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><g fill='%23000'><circle cx='5' cy='16' r='1.2'/><circle cx='9' cy='9' r='1.2'/><circle cx='13' cy='15' r='1.2'/><circle cx='17' cy='7' r='1.2'/><circle cx='19' cy='17' r='1.2'/><circle cx='12' cy='4' r='1.2'/><circle cx='8' cy='20' r='1.2'/></g></svg>"); }
   [hidden] { display: none !important; }
 </style>
@@ -130,6 +136,8 @@
         <input id="sh-url" aria-label="Link" readonly>
         <button class="btn btn-accent" id="sh-send">Send …</button>
         <button class="btn" id="sh-copy">Copy link</button>
+        <button class="btn" id="sh-qr">QR code</button>
+        <div id="sh-code" hidden></div>
       </div>
       <button class="btn" id="sh-keep" hidden></button>
     </div>

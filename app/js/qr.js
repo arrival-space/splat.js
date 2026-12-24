@@ -1,10 +1,11 @@
-// qr.js — a QR code of an address, made in the page (app.js: the Capture card on a computer).
+// qr.js — a QR code of an address, made in the page (relay.js: the Capture card on a
+// computer; app.js, live.js: a link to a splat).
 //
-// Only what an address needs: bytes, error correction L, versions 1 to 5 (up to 106
-// bytes). There every code is one block of data and carries no version field.
+// Only what an address needs: bytes, error correction L, versions 1 to 15 (up to 520 bytes).
 
-// [data bytes, error correction bytes] of versions 1 to 5 at level L
-const SIZES = [[19, 7], [34, 10], [55, 15], [80, 20], [108, 26]];
+// [bytes in all, error correction bytes in a block, blocks] of versions 1 to 15 at level L
+const SIZES = [[26, 7, 1], [44, 10, 1], [70, 15, 1], [100, 20, 1], [134, 26, 1], [172, 18, 2], [196, 20, 2], [242, 24, 2],
+  [292, 30, 2], [346, 18, 4], [404, 20, 4], [466, 24, 4], [532, 26, 4], [581, 30, 4], [655, 22, 6]];
 const MASKS = [
   (x, y) => (x + y) % 2, (x, y) => y % 2, (x) => x % 3, (x, y) => (x + y) % 3,
   (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2, (x, y) => (x * y) % 2 + (x * y) % 3,
@@ -34,15 +35,19 @@ function correction(data, n) {
 
 function codewords(text) {
   const bytes = new TextEncoder().encode(text);
-  const v = SIZES.findIndex(([size]) => bytes.length + 2 <= size);
+  const v = SIZES.findIndex(([size, ecc, blocks], i) => bytes.length + (i < 9 ? 2 : 3) <= size - ecc * blocks);
   if (v < 0) throw new Error('address too long for the QR code');
-  const [size, ecc] = SIZES[v];
-  // mode 0100, the length in 8 bits, the bytes, 0000: everything sits half a byte off
-  const nibbles = [4, bytes.length >> 4, bytes.length & 15, ...[...bytes].flatMap((b) => [b >> 4, b & 15]), 0];
+  const [whole, ecc, blocks] = SIZES[v], size = whole - ecc * blocks, n = bytes.length;
+  // mode 0100, the length in 8 bits (16 from version 10), the bytes, 0000: everything sits half a byte off
+  const nibbles = [4, ...(v < 9 ? [] : [n >> 12, n >> 8 & 15]), n >> 4 & 15, n & 15, ...[...bytes].flatMap((b) => [b >> 4, b & 15]), 0];
   const data = [];
   for (let i = 0; i < nibbles.length; i += 2) data.push(nibbles[i] << 4 | nibbles[i + 1]);
   for (let pad = 0xec; data.length < size; pad ^= 0xec ^ 0x11) data.push(pad);
-  return { version: v + 1, all: [...data, ...correction(data, ecc)] };
+  // in blocks, the last ones a byte longer; read across them
+  const parts = [], each = Math.floor(size / blocks), short = blocks - size % blocks;
+  for (let i = 0, at = 0; i < blocks; i++) parts.push(data.slice(at, at += each + (i >= short)));
+  const across = (rows) => rows.at(-1).flatMap((_, k) => rows.filter((r) => k < r.length).map((r) => r[k]));
+  return { version: v + 1, all: [...across(parts), ...across(parts.map((p) => correction(p, ecc)))] };
 }
 
 /** how hard a code is to read, by the standard's four rules: the mask with the least is used */
@@ -69,7 +74,14 @@ export function qr(text) {
   };
   for (let i = 8; i < n - 8; i++) base[6][i] = base[i][6] = +(i % 2 === 0);
   for (const [x, y] of [[3, 3], [n - 4, 3], [3, n - 4]]) square(x, y, 4, (d) => d !== 2 && d !== 4);
-  if (version > 1) square(n - 7, n - 7, 2, (d) => d !== 1);
+  const marks = [6];                                           // the small squares: on this grid, but for three corners
+  if (version > 1) for (let i = 0, k = Math.floor(version / 7) + 1, step = 2 * Math.ceil((n - 13) / (2 * k)); i < k; i++) marks.splice(1, 0, n - 7 - i * step);
+  for (const y of marks) for (const x of marks) if (!(x === 6 && y === 6) && !(x === 6 && y === n - 7) && !(x === n - 7 && y === 6)) square(x, y, 2, (d) => d !== 1);
+  if (version > 6) {                                           // the version's 18 bits, twice
+    let rest = version;
+    for (let i = 0; i < 12; i++) rest = (rest << 1) ^ (rest & 2048 ? 0x1f25 : 0);
+    for (let i = 0; i < 18; i++) base[n - 11 + i % 3][Math.floor(i / 3)] = base[Math.floor(i / 3)][n - 11 + i % 3] = (version << 12 | rest) >> i & 1;
+  }
   // the format's 15 bits, twice; the dark module beside the second
   const format = (m, mask) => {
     let rest = 8 | mask;                                       // level L is 01

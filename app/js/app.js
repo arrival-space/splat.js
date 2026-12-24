@@ -14,6 +14,7 @@ import { recordCaptureVideo, cameraSupported } from './camera.js';
 import { saveCapture, loadLastCapture, listCaptures } from './store.js';
 import { zipStore } from './zip.js';
 import { readCapture, shareButton } from './capture_file.js';
+import { qrSvg } from './qr.js';
 import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, onLogin, shareLink, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
@@ -3990,6 +3991,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
       <input id="sh-url" type="text" readonly value="${esc(shareLink(S.share.id))}">
       <div class="upcard-row sh-linkrow">
         <a class="linkish sh-enter" href="https://arrival.space/${encodeURIComponent(S.share.id)}" target="_blank" rel="noopener">Enter the space ↗</a>
+        <button type="button" class="btn btn-outline sh-qr">QR code</button>
         ${navigator.share ? '<button type="button" class="btn btn-outline" id="sh-native">Share …</button>' : ''}
         <button type="button" class="btn btn-accent" id="sh-copy">Copy link</button>
       </div>
@@ -4021,6 +4023,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
       <input id="sh-done-url" type="text" readonly>
       <div class="upcard-row sh-linkrow">
         <a class="linkish sh-enter" id="sh-done-enter" target="_blank" rel="noopener">Enter the space ↗</a>
+        <button type="button" class="btn btn-outline sh-qr">QR code</button>
         ${navigator.share ? '<button type="button" class="btn btn-outline" id="sh-done-native">Share …</button>' : ''}
         <button type="button" class="btn btn-accent" id="sh-done-copy">Copy link</button>
       </div>
@@ -4033,6 +4036,13 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
   $('stage').appendChild(card);
   for (const a of acts) card.querySelector(`[data-dl="${a.act}"]`).addEventListener('click', () => { card.remove(); a.run(); });
   card.querySelector('#sh-x').addEventListener('click', () => card.remove());
+  for (const b of card.querySelectorAll('.sh-qr')) {
+    b.addEventListener('click', () => {
+      const block = b.closest('.sh-link'), code = block.querySelector('.sh-code');
+      if (code) { code.remove(); return; }
+      b.parentElement.insertAdjacentHTML('afterend', `<div class="sh-code">${qrSvg(block.querySelector('input').value)}</div>`);
+    });
+  }
   /** The Publish to Community switch, on whichever block is showing it. A
    *  scene can be listed or unlisted long after it was made — including from
    *  the card that just made it. */

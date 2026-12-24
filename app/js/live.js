@@ -10,6 +10,7 @@ import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
 import { saveCapture, loadLastCapture } from './store.js';
 import { hasToken, onLogin } from './arrival.js';
+import { qrSvg } from './qr.js';
 import { feelGravity, upNow } from './gravity.js';
 import { upright, stood } from '../../src/upright.js';
 import { shareButton } from './capture_file.js';
@@ -624,6 +625,7 @@ async function makeLink(go, inAccount) {
       link = { ...made, of, title, guest: !inAccount, instead: !!was && was.guest };
       if (was && was.shut && !was.guest) Object.assign(link, { shut: true, link: made.files });
       $('sh-url').value = link.link;
+      $('sh-code').innerHTML = qrSvg(link.link);
       $('sh-copy').textContent = 'Copy link';
     }
   } catch (e) {
@@ -751,6 +753,7 @@ $('sh-go').addEventListener('click', () => makeLink($('sh-go'), hasToken()));
 $('sh-keep').addEventListener('click', () => makeLink($('sh-keep'), true));
 onLogin(() => { $('sh-err').textContent = ''; sayShare(); });
 $('sh-copy').addEventListener('click', copyLink);
+$('sh-qr').addEventListener('click', () => { $('sh-code').hidden = !$('sh-code').hidden; });
 $('sh-title').addEventListener('input', sayShare);
 $('sh-send').addEventListener('click', () => navigator.share({ title: $('sh-title').value, url: link.link }).catch(() => {}));
 $('begin').addEventListener('click', begin);
