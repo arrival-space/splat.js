@@ -30,6 +30,7 @@ import { buildVisualHull, makeHullTest, makeSplatTest } from './gs/hull.js';
 import { GSTrainer } from './gs/trainer.js';
 import { createGpu } from './gpu/context.js';
 import { undistorted } from './io/undistort.js';
+import { standUp } from './upright.js';
 import { Pictures } from './io/pictures.js';
 import { gaussiansToPly, bakeOpacityCompensation, unbakeOpacityCompensation } from './io/ply.js';
 
@@ -282,6 +283,7 @@ export class Session {
         onEvent: (e) => { this._stage(e); if (opts.onEvent) opts.onEvent(e); },
         debug: (d) => { this._debug = d; if (opts.debug) opts.debug(d); },
       });
+    standUp(this.recon, this.frames);
     if (undistortFrames(this.frames, this.recon)) {
       this._log(`undistorted training images (k1 ${this.recon.k1.toFixed(4)}, k2 ${this.recon.k2.toFixed(4)})`);
     }

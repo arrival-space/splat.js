@@ -2382,7 +2382,7 @@ function buildSceneFromSession() {
     radius: (ses.model && ses.model.radius) || 1,
   };
   vp.setScene(S.scene);
-  vp.detectUp(cams);
+  vp.detectUp(cams, recon && recon.upright);
   paintStrip();
 }
 
@@ -2952,7 +2952,7 @@ async function restoreSession(src) {
           // the Details header counts these; the recon carries a decimated
           // cloud, so at least report its size instead of a flat zero
           points: { length: Math.floor(((reconJson.cloud && reconJson.cloud.xyz) || []).length / 3) },
-          k1: reconJson.k1 || 0, k2: reconJson.k2 || 0,
+          k1: reconJson.k1 || 0, k2: reconJson.k2 || 0, upright: reconJson.upright,
         };
         finishRestore(ses, reconJson, reconJson.splats || 0, false, null);
         return;
@@ -2971,7 +2971,7 @@ async function restoreSession(src) {
       ses.useReconstruction({
         cams: reconJson.cams.map((c) => ({ imgIdx: c.imgIdx, R: c.R, t: c.t, f: c.f, cx: c.cx, cy: c.cy })),
         points: [],
-        k1: reconJson.k1 || 0, k2: reconJson.k2 || 0,
+        k1: reconJson.k1 || 0, k2: reconJson.k2 || 0, upright: reconJson.upright,
         ...(reconJson.fFeat ? { fFeat: reconJson.fFeat } : {}),
       });
       ses.useFrames(reconJson.frames.map((f) => ({ ...f, sampleColor: () => [0.5, 0.5, 0.5] })));
@@ -3117,7 +3117,7 @@ function finishRestore(ses, reconJson, nSplats, hasState, gaussians) {
       center, radius,
     };
     vp.setScene(S.scene);
-    if (cams.length) vp.detectUp(cams);
+    if (cams.length) vp.detectUp(cams, reconJson && reconJson.upright);
     mountModelCanvas();
     S.atFrame = -1; S.fadeTo = 0;
     vp.lock = null; vp.freeF = null;

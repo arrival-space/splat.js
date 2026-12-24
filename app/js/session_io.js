@@ -63,6 +63,7 @@ export function buildReconJson(S) {
     sceneRadius: ses.model.radius,
     center: ses.model.center ? r6(ses.model.center) : null,
     k1: recon.k1, k2: recon.k2, fFeat: recon.fFeat ?? null,
+    upright: recon.upright,   // up is -y (src/upright.js); not there: nobody knows
     cams: recon.cams.map((c) => ({
       imgIdx: c.imgIdx, name: ses.frames[c.imgIdx].name,
       R: r6(c.R), t: r6(c.t), f: +c.f.toPrecision(7),

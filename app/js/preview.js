@@ -26,7 +26,7 @@ export function fit(canvas) {
   canvas.width = Math.floor(innerWidth * k); canvas.height = Math.floor(innerHeight * k);
 }
 
-/** photos: [{ blob, R, t }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
+/** photos: [{ blob, R, t, up }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
  *  cameras' focal length and lens distortion are given in. Draws into `canvas` (WebGPU).
  *  Resolves when there is something to see; onStep(what, share of that time gone by) until
  *  then, onDone after either half. */
@@ -52,7 +52,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     let frames = await session.load(files), recon = null;
     const s = frames[0].fw / frame.w;
     try {
-      for (const im of frames) im.pose = { R: of(im).R, t: of(im).t };
+      for (const im of frames) im.pose = of(im);
       recon = await session.solve({ ...solveTierOpts('quick'), workers: 4, uiYield: true, focalPx: frame.f * s, pairRelax: false });
       if (recon.cams.length < 0.8 * frames.length) throw new Error(`${recon.cams.length} of ${frames.length} photos placed`);
       const solved = recon.cams.map((c) => ({ from: of(frames[c.imgIdx]), to: c }));
@@ -61,7 +61,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
       console.warn('[preview] not solved', e);
       frames = await session.load(files);
       recon = session.useReconstruction({
-        k1: frame.k1, k2: frame.k2, points: thin(points),
+        k1: frame.k1, k2: frame.k2, points: thin(points), upright: true,   // the scan's were turned already
         cams: frames.map((im, i) => ({ R: of(im).R, t: of(im).t, imgIdx: i, f: frame.f * s, cx: im.fw / 2, cy: im.fh / 2 })),
       });
       undistortFrames(frames, recon);

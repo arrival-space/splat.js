@@ -240,8 +240,10 @@ export class Viewport {
   /** The world frame out of SfM is arbitrary — "up" is not gravity. The
    *  dominant up over ALL cameras (each one's world up is minus its second
    *  row; photographers hold the camera roughly level on average) becomes
-   *  the orbit's axis, so horizons sit balanced. */
-  detectUp(cams) {
+   *  the orbit's axis, so horizons sit balanced. upright: the scene stands
+   *  as it did (src/upright.js), and its up is known. */
+  detectUp(cams, upright = false) {
+    if (upright) { this.setUp([0, -1, 0]); return; }
     const acc = [0, 0, 0];
     let n = 0;
     for (const c of cams) {

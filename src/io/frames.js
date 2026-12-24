@@ -384,7 +384,7 @@ export async function decodeFrames(files, opts = {}) {
         // sampleColor keeps the small one
         Object.assign(frame, { file: source, tw: w, th: h, rgba: null, budget: opts.targetBudgetBytes || TARGET_BUDGET_BYTES });
       }
-      if (file.pose) frame.pose = file.pose;   // { R, t } from a live scan: where the solve starts (session.solve)
+      if (file.pose) frame.pose = file.pose;   // { R, t, up } from a live scan: where the solve starts, and which way it stands (session.solve)
       out.push(frame);
     } catch (e) {
       log(`skipped ${name}: ${e.message}`);

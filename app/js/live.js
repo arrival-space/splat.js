@@ -10,6 +10,8 @@ import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
 import { saveCapture, loadLastCapture } from './store.js';
 import { hasToken } from './arrival.js';
+import { feelGravity, upNow } from './gravity.js';
+import { upright, stood } from '../../src/upright.js';
 import { shareButton } from './capture_file.js';
 import { fit, startPreview } from './preview.js';
 import { flight } from './flight.js';
@@ -32,6 +34,7 @@ const pair = (a) => `${at(a, 0.5).toFixed(0)}/${at(a, 0.95).toFixed(0)}`;
 let cloud, workers, stream, frame = null;      // frame: { w, h, f }
 let wider = null, wide = false;   // the camera with the ultra-wide lens, if there is one: { id, zoom } · it is on
 let tick = 0;                     // the next camera frame's callback
+let walked = null;                // the keyframes as the tracker has them: after Done the scan is turned upright
 let pump = null, busy = false, waiting = false, id = 0, last = 0, sent = new Map();
 let state = 'init', segment = 0, pose = null, everTracked = false, lost = 0, found = 0, keyframes = 0;
 let lostAt = 0;                   // when the place was lost, while it is
@@ -39,7 +42,7 @@ const gaps = [];                  // seconds from each loss to being found again
 let views = [], nearest = null;   // the last keyframes' pictures [{ at, cv }] · how far the best search got while lost
 let turned = false, size = '';    // the phone is held the other way than at the start · the camera's picture
 const encoding = { n: 0, since: 0, ms: 0, skipped: 0 };   // photographs being encoded, how long, frames skipped meanwhile
-let want = false, best = null;     // the shutter wants the full picture · the best one so far (ImageBitmap)
+let want = false, best = null, bestUp = null;   // the shutter wants the full picture · the best one so far (ImageBitmap) · where up was in it
 const grabs = new Map();          // frame id -> its full picture, on its way
 let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much of it is covered
 const skipped = { init: 0, tracking: 0, lost: 0 };
@@ -105,7 +108,7 @@ function take() {
   const rgba = pump.getImageData(0, 0, w, h).data.buffer;
   ms.pump.push(performance.now() - t);
   busy = true;
-  sent.set(++id, t);
+  sent.set(++id, { t, up: upNow() });
   if (want) grab(id);
   workers.track.postMessage({ type: 'frame', id, time: t / 1000, rgba, held: want }, [rgba]);
 }
@@ -117,16 +120,16 @@ function grab(id) {
   grabs.set(id, createImageBitmap(view).then((b) => { ms.grab.push(performance.now() - t); return b; }, (e) => { console.error('grab', e); return null; }));
 }
 
-async function shot(id, s) {
+async function shot(id, s, up) {
   want = !!s && s.want;
   const picture = grabs.get(id);
   grabs.delete(id);
   if (!s && best) { best.then((b) => b && b.close()); best = null; }
   if (picture && !(s && s.keep)) picture.then((b) => b && b.close());
   if (!s) return;
-  if (s.keep) { if (best) best.then((b) => b && b.close()); best = picture; }
+  if (s.keep) { if (best) best.then((b) => b && b.close()); best = picture; bestUp = up; }
   if (!s.close) return;
-  const photo = { id, segment, at: s.at, blob: null }, taken = best;
+  const photo = { id, segment, at: s.at, up: bestUp, blob: null }, taken = best;
   best = null;
   photos.push(photo);
   if (s.soft) soft++;
@@ -209,7 +212,7 @@ const on = {
   frame(m) {
     busy = false;
     (m.state === 'lost' ? ms.find : ms.track).push(m.ms);
-    const now = performance.now(), posted = sent.get(m.id);
+    const now = performance.now(), { t: posted, up } = sent.get(m.id);
     ms.late.push(now - posted);
     ms.there.push(m.began - performance.timeOrigin - posted - at(ms.pump, 0.5));
     ms.back.push(performance.timeOrigin + now - m.ended);
@@ -224,7 +227,7 @@ const on = {
     frame.f = m.f;
     if (state === 'tracking') { pose = { R: m.R, t: m.t }; everTracked = true; } else pose = null;
     if (m.poses) cloud.poses = m.poses;
-    shot(m.id, m.shot);
+    shot(m.id, m.shot, up);
     drawCorners(m.corners);
     look();
     if (waiting && !turned) take();
@@ -385,12 +388,15 @@ async function finish() {
   workers.track.postMessage({ type: 'end' });
   const m = await Promise.race([waiting, new Promise((r) => setTimeout(r, 30000))]);
   let frameNow = { ...frame, k1: 0, k2: 0 };
+  walked = cloud.poses;
   if (m && m.lens) {
-    cloud.poses = m.poses;
     Object.assign(frame, { f: m.lens.f });
     frameNow = { ...frame, k1: m.lens.k1, k2: m.lens.k2 };
     const by = new Map(m.photos.map((p) => [p.id, p]));
-    for (const p of photos) { const q = by.get(p.id); if (q) p.pose = { R: q.R, t: q.t }; }
+    const placed = photos.filter((p) => by.has(p.id)), G = upright(placed.map((p) => ({ R: by.get(p.id).R, up: p.up })));
+    for (const p of placed) { const { R, t } = stood(by.get(p.id), G); p.pose = { R, t, up: p.up }; }
+    walked = m.poses;
+    cloud.poses = m.poses.map((c) => stood(c, G));
     toStart();
   }
   progress('Saving the photos', 0.07);
@@ -435,6 +441,7 @@ async function scanMore() {
   going = true;
   dropPictures();
   for (const id of ['splat', 'topc', 'after']) $(id).hidden = true;
+  cloud.poses = walked;
   state = 'lost';
   showView();
   workers.track.postMessage({ type: 'resume' });
@@ -451,16 +458,13 @@ function toStart(cams = cloud.poses) {
 
 /** the view from a pose, to be turned about the middle of what it sees */
 function around({ R, t }) {
-  // up: against the pictures' own down, over the whole walk
-  const up = [0, 0, 0];
-  for (const { R } of cloud.poses) for (let k = 0; k < 3; k++) up[k] -= R[3 + k];
-  const n = Math.hypot(...up) || 1, deep = [];
+  const deep = [];
   for (const { X } of cloud.points(frame.f)) {
     const [x, y, z] = [0, 3, 6].map((k) => R[k] * X[0] + R[k + 1] * X[1] + R[k + 2] * X[2] + t[k / 3]);
     if (z > 0 && Math.abs(x / z) * frame.f < frame.w / 4 && Math.abs(y / z) * frame.f < frame.h / 4) deep.push(z);
   }
   const dist = middle(deep) || 1;
-  return { R, pivot: [0, 1, 2].map((k) => R[6 + k] * dist - (R[k] * t[0] + R[3 + k] * t[1] + R[6 + k] * t[2])), up: up.map((v) => v / n), yaw: 0, pitch: 0, dist };
+  return { R, pivot: [0, 1, 2].map((k) => R[6 + k] * dist - (R[k] * t[0] + R[3 + k] * t[1] + R[6 + k] * t[2])), up: [0, -1, 0], yaw: 0, pitch: 0, dist };
 }
 
 /** the photographs into the app's store, where app.js (?capture=1) and its start page have them from */
@@ -714,6 +718,7 @@ $('go').addEventListener('click', async () => {
   $('go').disabled = true;
   try {
     cloud = cloud || new PointView($('cloud'));
+    await feelGravity();
     await start();
     requestAnimationFrame(paint);
   } catch (e) {
