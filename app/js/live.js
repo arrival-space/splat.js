@@ -56,7 +56,7 @@ let preview = null;               // the first splat (preview.js), while it is u
 let computer = null, kept = null;  // sends to the computer whose QR code was read (relay.js) · the photographs as stored
 let settled = null;               // resolves the wait in finish()
 let created = 0;                  // when this scan was first kept, its name in the store
-let packed = null, link = null;   // the preview as a file: { sog, … }, or on its way · its link { link, of: that file, spaceId: in an account }
+let packed = null, link = null;   // the preview as a file: { sog, … }, or on its way · its link { link, spaceId, of: that file, guest: not in an account }
 let linking = false;              // it is on its way to its link
 
 const SAY = {
@@ -592,7 +592,7 @@ async function pack() {
 
 function sayShare() {
   if (linking) return;   // the button tells how far it is
-  const go = $('sh-go'), keep = $('sh-keep'), ready = packed && !!packed.sog, mine = link && link.spaceId;
+  const go = $('sh-go'), keep = $('sh-keep'), ready = packed && !!packed.sog, mine = link && !link.guest;
   $('sh-preview').hidden = !preview;
   $('sh-done').hidden = !link;
   $('sh-send').hidden = !navigator.share;
@@ -616,10 +616,11 @@ async function makeLink(go, inAccount) {
   const onStatus = (m) => { go.textContent = m; };
   try {
     const { shareCreation, shareAsGuest } = await import('./share.js');
-    const made = inAccount ? await shareCreation({}, of.sog, { ...of, recon, title, popup, update: was && was.spaceId, onStatus }) : await shareAsGuest(of.sog, recon, { title, onStatus });
+    const about = { ...of, recon, title, onStatus };
+    const made = inAccount ? await shareCreation({}, of.sog, { ...about, popup, update: was && !was.guest && was.spaceId }) : await shareAsGuest(of.sog, about);
     if (scan === created) {   // not started over meanwhile
-      link = { ...made, of, instead: !!was && !was.spaceId };
-      if (was && was.shut) Object.assign(link, { shut: true, link: made.files });
+      link = { ...made, of, guest: !inAccount, instead: !!was && was.guest };
+      if (was && was.shut && !was.guest) Object.assign(link, { shut: true, link: made.files });
       $('sh-url').value = link.link;
       $('sh-copy').textContent = 'Copy link';
     }

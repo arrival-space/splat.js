@@ -12,7 +12,8 @@
 // API's refusal as a message.
 
 import { getToken, hasToken, API_BASE } from './arrival.js';
-import { fetchGallery, shareLink, setSharePrivacy } from './share.js';
+import { shareLink } from './arrival.js';
+import { fetchGallery, setSharePrivacy } from './share.js';
 
 const LS_UNLISTED = 'splatjs.admin.unlisted';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

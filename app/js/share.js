@@ -11,10 +11,10 @@
 //   Public scenes are also registered through the platform's publish route
 //   (feed order, and the creator's followers are told only when they chose so).
 //
-//   share link:  <app>/index.html?space=<spaceId>
+//   share link:  shareLink() in arrival.js, which opens <app>/index.html?space=<spaceId>
 //   enter space: https://arrival.space/<spaceId>
 
-import { getToken, api, uploadFile, asGuest, forgetRevokedToken, storedToken, appPage, API_BASE } from './arrival.js';
+import { getToken, api, uploadFile, asGuest, forgetRevokedToken, storedToken, appPage, shareLink, API_BASE } from './arrival.js';
 import { buildReconJson } from './session_io.js';
 import { zipStore } from './zip.js';
 
@@ -28,9 +28,9 @@ const API = `${API_BASE}/api/v1`;
 export async function shareCreation(S, sogBlob, {
   title, privacy = 'Link Only', includePhotos = false, informFollowers = false, thumbBlob = null,
   popup = null, onStatus = () => {}, onProgress = () => {}, recon: reconOverride = null,
-  stats: statsOverride = null, device = null, update = null,
+  stats: statsOverride = null, device = null, update = null, guest = null,
 } = {}) {
-  const token = await getToken(onStatus, popup);
+  const token = guest || await getToken(onStatus, popup);
   const slug = (title || 'splat').toLowerCase().replace(/\W+/g, '_');
 
   try {
@@ -44,7 +44,7 @@ export async function shareCreation(S, sogBlob, {
       const space = await api('/user/create-space', token, {
         space_data: { title: title || 'Splat.js scene', description: 'Trained in the browser with Splat.js', resource_key: resourceKey },
       });
-      spaceUrl = space.data.space_url;
+      spaceUrl = space.data.space_url.split('?')[0];   // a guest's has ?claim=
     }
     const spaceId = String(spaceUrl).split('/').pop();
 
@@ -148,11 +148,14 @@ export async function shareCreation(S, sogBlob, {
         psnrTrain: st.psnrTrain,
         psnrTest: st.psnrTest,
       },
-    }, 'PUT')).data;
+    }, 'PUT').catch((e) => {
+      if (!guest) throw e;
+      return { data: { planLimited: true } };   // the server on live does not let a guest do this yet
+    })).data;
 
     // 4b) the space opens on the capture's own flight (WEB-7704). Best-effort:
     //     the share is complete and correct without an intro.
-    try {
+    if (!guest) try {
       onStatus('Building the intro flight …');
       const { attachIntroCam } = await import('./introcam.js');
       const intro = await attachIntroCam(spaceId, recon.cams, { token, slug, onStatus, place: was && was.place });
@@ -172,22 +175,15 @@ export async function shareCreation(S, sogBlob, {
     const files = filesLink(sogUrl, rz.fileUrl);
     return { spaceId, spaceUrl, link: planLimited ? files : shareLink(spaceId), files, shut: !!planLimited };
   } catch (e) {
-    if (forgetRevokedToken(e)) {
+    if (!guest && forgetRevokedToken(e)) {
       throw new Error('your Arrival.Space key was revoked — press Share again to sign in');
     }
     throw e;
   }
 }
 
-/** A link without an account: the splat and its cameras are uploaded, and nobody owns them.
- *  Nothing promises that they stay. */
-export const shareAsGuest = (sogBlob, recon, { title, onStatus = () => {} }) => asGuest(async (token) => {
-  const slug = title.toLowerCase().replace(/\W+/g, '_');
-  const sog = await uploadFile(sogBlob, `${slug}.sog`, { token, onStatus });
-  const about = await uploadFile(new Blob([JSON.stringify(recon)], { type: 'application/json' }),
-    `${slug}_recon.json`, { token, contentType: 'application/json', onStatus });
-  return { link: filesLink(sog.fileUrl, about.fileUrl) };
-});
+/** Shared without an account: nobody owns it, and nothing promises that it stays. */
+export const shareAsGuest = (sogBlob, opts) => asGuest((guest) => shareCreation({}, sogBlob, { ...opts, guest }));
 
 const filesLink = (sogUrl, reconUrl) => `${appPage()}?${new URLSearchParams({ model: sogUrl, recon: reconUrl })}`;
 
@@ -219,8 +215,6 @@ async function uploadResilient(blob, fileName, token, onStatus, tries = 4) {
     }
   }
 }
-
-export const shareLink = (spaceId) => `${appPage()}?space=${spaceId}`;
 
 /** Resolve a share link (public — no account, no key). */
 export async function resolveShare(spaceId) {

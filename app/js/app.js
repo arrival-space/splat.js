@@ -14,7 +14,7 @@ import { recordCaptureVideo, cameraSupported } from './camera.js';
 import { saveCapture, loadLastCapture, listCaptures } from './store.js';
 import { zipStore } from './zip.js';
 import { readCapture, shareButton } from './capture_file.js';
-import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, onLogin, appPage, API_BASE } from './arrival.js';
+import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, onLogin, shareLink, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
@@ -359,8 +359,7 @@ function boot() {
     const rb = $('btn-record');
     rb.hidden = false;
     rb.addEventListener('click', async () => {
-      // a phone is walked with: the scan that shows what it has seen (live.html)
-      if (matchMedia('(pointer: coarse)').matches && 'requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+      if (canScan()) {
         location.href = S.embed ? 'live.html?embed=1' : 'live.html';
       } else if (S.embed) recordHere();   // the splat is for the Space this computer came from
       else phoneOrHere();
@@ -1016,7 +1015,7 @@ async function localRunTiles(shares = new Map()) {
       viewable && { label: 'View', act: r.sog ? openRun : () => viewFromState(r) },
       (r.sog || retrainable || (r.state && r.recon)) && { label: 'Train', act: () => { S._localRun = r; trainLocalChoice(); } },
       ...(sh ? shareMenuItems(sh)
-        : r.spaceId ? [{ label: 'Copy link', act: async () => { try { await navigator.clipboard.writeText(shareLinkOf(r.spaceId)); flash('Link copied.', 2500); } catch { flash(shareLinkOf(r.spaceId), 8000); } } }] : []),
+        : r.spaceId ? [{ label: 'Copy link', act: async () => { try { await navigator.clipboard.writeText(shareLink(r.spaceId)); flash('Link copied.', 2500); } catch { flash(shareLink(r.spaceId), 8000); } } }] : []),
       r.sog && r.recon && (!r.spaceId || sh) && { label: sh ? 'Update share' : 'Share', act: () => shareDialog(r) },
       { label: 'Delete', danger: true, act: async () => { await deleteRun(r.id); b.remove(); } },
     ]);
@@ -3421,7 +3420,18 @@ function renderControls() {
     c.appendChild(train);
   }
   c.appendChild(buildExport());
+  if (S.restored && !S._localRun) {   // came by a link: it was made by somebody else
+    const own = document.createElement('a');
+    own.className = 'cbtn accent';
+    own.id = 'make-own';
+    own.href = canScan() ? 'live.html' : 'index.html';
+    own.textContent = 'Make your own';
+    c.appendChild(own);
+  }
 }
+
+/** a phone is walked with: the scan that shows what it has seen (live.html) */
+const canScan = () => matchMedia('(pointer: coarse)').matches && 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
 
 /** The local-run viewer's Train: continue refining the saved model, or a
  *  fresh solve from the photos in the capture store. */
@@ -3747,7 +3757,6 @@ async function compressSog(gen) {
 
 /** The viewer link of a shared scene — index.html explicitly (the bare
  *  /splat-js URL 301s through the CDN and drops its query). */
-const shareLinkOf = (spaceId) => `${appPage()}?space=${encodeURIComponent(spaceId)}`;
 const SHARE_ICON = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="sh">' +
   '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>' +
   '<path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>';
@@ -3962,7 +3971,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
     <button class="card-x" id="sh-x" aria-label="Close">&times;</button>
     <b>${downloadsOnly ? 'Download' : link ? 'Share this scene' : 'Share this creation'}</b>
     ${link && S.share ? `<div class="sh-link">
-      <input id="sh-url" type="text" readonly value="${esc(shareLinkOf(S.share.id))}">
+      <input id="sh-url" type="text" readonly value="${esc(shareLink(S.share.id))}">
       <div class="upcard-row sh-linkrow">
         <a class="linkish sh-enter" href="https://arrival.space/${encodeURIComponent(S.share.id)}" target="_blank" rel="noopener">Enter the space ↗</a>
         ${navigator.share ? '<button type="button" class="btn btn-outline" id="sh-native">Share …</button>' : ''}
@@ -4029,7 +4038,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
   };
 
   if (link && S.share) {
-    const url = shareLinkOf(S.share.id);
+    const url = shareLink(S.share.id);
     const urlInput = card.querySelector('#sh-url');
     urlInput.addEventListener('focus', () => urlInput.select());
     card.querySelector('#sh-copy').addEventListener('click', async (e) => {
@@ -4542,7 +4551,7 @@ function shareMenuItems(st) {
       } catch (e) { flash(`Rename failed: ${e.message}`, 6000); }
     } },
     { label: 'Copy link', act: async () => {
-      const url = shareLinkOf(st.id);
+      const url = shareLink(st.id);
       try { await navigator.clipboard.writeText(url); flash('Link copied.', 2500); }
       catch { flash(url, 8000); }
     } },
@@ -4567,7 +4576,7 @@ function shareMenuItems(st) {
 function adminMenuItems(st) {
   return [
     { label: 'Copy link', act: async () => {
-      const url = shareLinkOf(st.id);
+      const url = shareLink(st.id);
       try { await navigator.clipboard.writeText(url); flash('Link copied.', 2500); }
       catch { flash(url, 8000); }
     } },
