@@ -5228,7 +5228,9 @@ function loop() {
   const dt = Math.min(0.05, (now - lastLoopT) / 1000);
   lastLoopT = now;
   if (S.flash && now > S.flash.until) S.flash = null;
-  if (refused && !tapped && !S.flash) flash(TAP, 60000);   // after what else there is to say
+  const works = S.state === 'prep' || S.state === 'train';
+  if (works && refused && !tapped && !S.flash) flash(TAP, 60000);   // after what else there is to say
+  if (!works && S.flash?.msg === TAP) S.flash = null;
   const wlWant = `${S.state}:${!!S.tour}`;
   if (wlWant !== S._wlKey) { S._wlKey = wlWant; updateWakeLock(); }
   // the tour can stop from any interaction — keep the play button honest
