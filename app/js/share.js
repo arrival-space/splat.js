@@ -14,7 +14,7 @@
 //   share link:  <app>/index.html?space=<spaceId>
 //   enter space: https://arrival.space/<spaceId>
 
-import { getToken, api, uploadFile, forgetRevokedToken, storedToken, API_BASE } from './arrival.js';
+import { getToken, api, uploadFile, forgetRevokedToken, storedToken, appPage, API_BASE } from './arrival.js';
 import { buildReconJson } from './session_io.js';
 import { zipStore } from './zip.js';
 
@@ -205,14 +205,7 @@ async function uploadResilient(blob, fileName, token, onStatus, tries = 4) {
   }
 }
 
-export const shareLink = (spaceId) => {
-  // always target index.html: the extensionless /splat-js URL 301s through
-  // the CDN and loses its query string on the way
-  const path = location.pathname.endsWith('.html')
-    ? location.pathname
-    : location.pathname.replace(/\/$/, '') + '/index.html';
-  return `${location.origin}${path}?space=${spaceId}`;
-};
+export const shareLink = (spaceId) => `${appPage()}?space=${spaceId}`;
 
 /** Resolve a share link (public — no account, no key). */
 export async function resolveShare(spaceId) {

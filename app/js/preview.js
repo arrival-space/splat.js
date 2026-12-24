@@ -8,6 +8,8 @@
 // where the scene is all there; the other half (1 dB, finer detail) is made when asked for.
 import { createSession, solveTierOpts, undistortFrames } from '../../src/index.js';
 import { camCentre } from './viewport.js';
+import { buildReconJson } from './session_io.js';
+import { plyToSog } from './sog.js';
 
 const POINTS = 15000;   // of the scan's and the solve's, three splats each: more cost time and add little
 const HALF_UNTIL = 600;   // steps on pictures of half the size, which are quicker, before the full ones
@@ -46,7 +48,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
   session.on('event', (e) => { if (e.kind === 'train-complete') onDone(); if (e.kind === 'device-lost') onLost(); });
   let cams, f;
   try {
-    const files = photos.map((p, i) => ({ source: p.blob, name: `p${i}` })), of = (im) => photos[+im.name.slice(1)];
+    const files = photos.map((p, i) => ({ source: p.blob, name: `p${i}` })), of = (im) => photos[order(im)];
     let frames = await session.load(files), recon = null;
     const s = frames[0].fw / frame.w;
     try {
@@ -65,7 +67,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
       undistortFrames(frames, recon);
     }
     f = recon.cams[0].f / s;
-    cams = [...recon.cams].sort((a, b) => +frames[a.imgIdx].name.slice(1) - +frames[b.imgIdx].name.slice(1)).map(({ R, t }) => ({ R, t }));
+    cams = [...recon.cams].sort((a, b) => order(frames[a.imgIdx]) - order(frames[b.imgIdx])).map(({ R, t }) => ({ R, t }));
     // each photograph twice: half the size at the even places, full size at the odd ones
     frames.push(...frames.splice(0).flatMap((im) => [half(im), im]));
     recon.cams = recon.cams.flatMap((c) => [{ ...c, imgIdx: 2 * c.imgIdx }, { ...c, imgIdx: 2 * c.imgIdx + 1 }]);
@@ -76,6 +78,20 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
   session.view.attach(canvas);
   session.start();
   let improved = false;
+
+  /** from where the first photograph was taken */
+  async function snapshot() {
+    const cv = document.createElement('canvas'), out = document.createElement('canvas');
+    const w = out.width = cv.width = frame.w, h = out.height = cv.height = frame.h;
+    session.view.attach(cv);
+    session.view.setCamera({ ...cams[0], f, cx: w / 2, cy: h / 2, w, h });
+    session.view.renderNow();
+    await session.trainer.device.queue.onSubmittedWorkDone();
+    out.getContext('2d').drawImage(cv, 0, 0);
+    session.view.attach(canvas);
+    return new Promise((r) => out.toBlob(r, 'image/webp', 0.85));
+  }
+
   return {
     /** where the photographs were taken, in their order: the preview's world is not quite the scan's */
     cams,
@@ -89,11 +105,22 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     /** the other half */
     improve() { improved = true; session.continueFor(iters - FIRST); },
     improved: () => improved,
+    /** as it is now, for a link to it (share.js): the splat, its cameras and a picture of it */
+    async file() {
+      const picture = await snapshot(), { recon, frames, trainer } = session;
+      const sog = await plyToSog(new Uint8Array(await (await session.exportPlyBlob()).arrayBuffer()));
+      // each photograph is in there twice
+      const full = frames.filter((_, i) => i % 2), once = recon.cams.filter((c) => c.imgIdx % 2).map((c) => ({ ...c, imgIdx: c.imgIdx >> 1 }));
+      const facade = { opts: session.opts, model: session.model, lossHistory: session.lossHistory, trainer, frames: full, recon: { ...recon, cams: once.sort((a, b) => order(full[a.imgIdx]) - order(full[b.imgIdx])) } };
+      return { sog, thumbBlob: picture, recon: buildReconJson({ session: facade, loadedFiles: full }), stats: { splats: trainer.n, iter: trainer.iter, psnrTrain: null, psnrTest: null } };
+    },
     /** the training rests while the view is turned by hand */
     hold: (on) => session.hold(on),
     stop() { session.dispose(); },
   };
 }
+
+const order = (im) => +im.name.slice(1);   // p0, p1, … as given to load()
 
 const thin = (points) => (points.length <= POINTS ? points : Array.from({ length: POINTS }, (_, i) => points[Math.floor(i * points.length / POINTS)]));
 

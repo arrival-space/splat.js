@@ -1,38 +1,43 @@
-// store.js — keep the visitor's last own capture on the device.
+// store.js — keep the visitor's own captures on the device.
 //
 // Camera shots and uploads live only in memory; a refresh used to erase a
 // capture that might have taken minutes to walk. Every own set is therefore
 // written into IndexedDB (blobs, origin-local, nothing leaves the machine)
-// and offered back as a "Last capture" tile on the start card. One slot —
-// each new capture replaces the previous one.
+// and offered back as a tile on the start card. A scan exists nowhere else, so
+// each is kept until it is deleted; photos and videos that were picked are
+// copies of files the visitor has, and the next ones take their place.
 
 const DB = 'splatjs';
 const STORE = 'captures';
-const KEY = 'last';
+const keyOf = (rec) => (rec.scan ? rec.created : 'last');
 
 function openDb() { return openDb2(); } // single opener — see openDb2 below
 
-/** rec: { kind: 'photos'|'video', created, files: [{ name, blob }] } */
-export async function saveLastCapture(rec) {
+/** rec: { kind: 'photos'|'video', scan, created, files: [{ name, blob }] } */
+export async function saveCapture(rec) {
   const d = await openDb();
   return new Promise((res, rej) => {
     const tx = d.transaction(STORE, 'readwrite');
-    tx.objectStore(STORE).put(rec, KEY);
+    tx.objectStore(STORE).put(rec, keyOf(rec));
     tx.oncomplete = () => { d.close(); res(); };
     tx.onerror = () => { d.close(); rej(tx.error); };
   });
 }
 
-export async function loadLastCapture() {
+/** all of them, the newest first */
+export async function listCaptures() {
   try {
     const d = await openDb();
-    return await new Promise((res, rej) => {
-      const rq = d.transaction(STORE, 'readonly').objectStore(STORE).get(KEY);
-      rq.onsuccess = () => { d.close(); res(rq.result || null); };
+    const all = await new Promise((res, rej) => {
+      const rq = d.transaction(STORE, 'readonly').objectStore(STORE).getAll();
+      rq.onsuccess = () => { d.close(); res(rq.result); };
       rq.onerror = () => { d.close(); rej(rq.error); };
     });
-  } catch { return null; }
+    return all.filter((r) => r.files && r.files.length >= 2).sort((a, b) => b.created - a.created);
+  } catch { return []; }
 }
+
+export const loadLastCapture = async () => (await listCaptures())[0] || null;
 
 // ── local runs library ──────────────────────────────────────────────────────
 // Every training run gets a record the moment it starts; finished runs keep
@@ -107,12 +112,12 @@ async function pruneRuns() {
   for (const r of all.slice(KEEP)) await deleteRun(r.id);
 }
 
-export async function deleteLastCapture() {
+export async function deleteCapture(rec) {
   try {
     const d = await openDb2();
     await new Promise((res, rej) => {
       const tx = d.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).delete(KEY);
+      tx.objectStore(STORE).delete(keyOf(rec));
       tx.oncomplete = () => { d.close(); res(); };
       tx.onerror = () => { d.close(); rej(tx.error); };
     });

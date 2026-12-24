@@ -11,10 +11,10 @@
 import { createSession, gaussiansToPly, undistortFrames, solveTierOpts } from '../../src/index.js';
 import { extractSharpFrames, isVideoFile } from '../../src/io/video.js';
 import { recordCaptureVideo, cameraSupported } from './camera.js';
-import { saveLastCapture, loadLastCapture } from './store.js';
+import { saveCapture, loadLastCapture, listCaptures } from './store.js';
 import { zipStore } from './zip.js';
 import { readCapture, shareButton } from './capture_file.js';
-import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, API_BASE } from './arrival.js';
+import { handleOAuthCallback, sendToArrival, hasToken, focusSignIn, appPage, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
@@ -726,7 +726,7 @@ function startCapture() {
 
 /** a live scan's photographs into the solve: rec, or the ones this device stored last */
 async function openScan(rec) {
-  if (rec) persistCapture(rec);
+  if (rec) persistCapture({ ...rec, scan: true });
   const set = await openCaptureSet(rec);
   if (!set) { location.replace('index.html'); return; }
   open(set, true);
@@ -834,7 +834,7 @@ function showIntro() {
  *  in stored order — sorted on the way out, same rules as a fresh pick. */
 async function openCaptureSet(rec = null) {
   rec = rec || await loadLastCapture();
-  if (!rec || !rec.files || rec.files.length < 2) return null;
+  if (!rec || rec.files.length < 2) return null;
   const files = rec.files.map((e) => {
     const f = new File([e.blob], e.name, { type: e.blob.type || 'image/jpeg' });
     if (e.mask) f.mask = e.mask;   // avatar mode: the person's matte rides with the frame
@@ -854,18 +854,15 @@ async function openCaptureSet(rec = null) {
   set.video = rec.kind === 'video';
   set.avatar = S.avatar;
   set.source = rec.source || { picks: files.length };
-  set.origin = `${files.length} frames from your last capture, restored from this browser's ` +
+  set.origin = `${files.length} frames from ${rec.scan ? 'your scan' : 'your last capture'}, restored from this browser's ` +
     'own storage. They never left this device.';
   return set;
 }
 
-/** the previous own capture, restored from this device's storage — a tile
- *  for the wall's Local tab (null when nothing is stored). Every set lives
- *  on the Scenes wall; PRESETS stay as data: gates, data deploys and the
- *  official samples' sources. */
-async function lastCaptureTile() {
-  const rec = await loadLastCapture();
-  if (!rec || !rec.files || rec.files.length < 2) return null;
+/** an own capture, restored from this device's storage — a tile for the
+ *  wall's This device tab. Every set lives on the Scenes wall; PRESETS stay
+ *  as data: gates, data deploys and the official samples' sources. */
+function captureTile(rec) {
   const b = document.createElement('div');
   b.className = 'galtile';
   b.style.cursor = 'pointer';
@@ -877,8 +874,8 @@ async function lastCaptureTile() {
     : null;
   b.innerHTML = `
     <button class="run-menu" title="Options">⋯</button>
-    <span class="galname">${rec.files.length} photos</span>
-    <span class="galmeta">${capWhen ? `${capWhen} · ` : ''}local</span>`;
+    <span class="galname">${rec.scan ? 'Scan · ' : ''}${rec.files.length} photos</span>
+    <span class="galmeta">${capWhen ? `${capWhen} · ` : ''}saved</span>`;
   const img = Object.assign(new Image(), { src: URL.createObjectURL(rec.files[0].blob), alt: '' });
   b.prepend(img);
   tileMenu(b.querySelector('.run-menu'), [
@@ -890,8 +887,8 @@ async function lastCaptureTile() {
     } },
     { label: 'Share photos', act: () => shareCapture(rec) },
     { label: 'Delete', danger: true, act: async () => {
-      const { deleteLastCapture } = await import('./store.js');
-      await deleteLastCapture();
+      const { deleteCapture } = await import('./store.js');
+      await deleteCapture(rec);
       b.remove();
     } },
   ]);
@@ -1249,7 +1246,7 @@ async function sortByCapture(files) {
  *  solve's CPU rush) — the visitor then found no trace of their photos. */
 function persistCapture(rec) {
   S._capRec = rec;
-  S._capSave = saveLastCapture(rec).then(() => 'ok', (e) => {
+  S._capSave = saveCapture(rec).then(() => 'ok', (e) => {
     console.warn('capture save failed', e);
     return 'failed';
   });
@@ -1263,7 +1260,7 @@ async function takeFiles(files) {
     const scan = await readCapture(files[0]).catch((e) => { console.warn('not a scan', e); return null; });
     S.flash = null;
     if (scan) {
-      persistCapture(scan);
+      persistCapture({ ...scan, scan: true });
       const set = await openCaptureSet(scan);
       open(set);
       showDetail(set);
@@ -3505,19 +3502,14 @@ async function continueLocalRun(viewOnly = false) {
       return new File([await r.blob()], recon.source.names[i], { type: 'image/jpeg' });
     }));
   } else {
-    const rec = await loadLastCapture();
-    if (!rec || !rec.files) { flash('The photos are no longer stored on this device.', 6000); return; }
     // photos matched BY NAME to the run's own frame order — re-sorting could
-    // reorder against recon.cams imgIdx, and a newer capture must not sneak in
+    // reorder against recon.cams imgIdx, and a newer capture must not sneak in:
+    // every scan calls its photographs the same
+    const names = (recon.frames || []).map((fr) => fr.name);
+    const rec = (await listCaptures()).find((r) => r.created <= lr.createdAt && names.every((n) => r.files.some((e) => e.name === n)));
+    if (!rec || !names.length) { flash('The photos of this run are no longer stored on this device — Train new instead.', 7000); return; }
     const byName = new Map(rec.files.map((e) => [e.name, e]));
-    files = (recon.frames || []).map((fr) => {
-      const e = byName.get(fr.name);
-      return e ? new File([e.blob], e.name, { type: e.blob.type || 'image/jpeg' }) : null;
-    });
-    if (!files.length || files.some((f) => !f)) {
-      flash('The stored photos no longer match this run — Train new instead.', 7000);
-      return;
-    }
+    files = names.map((n) => new File([byName.get(n).blob], n, { type: byName.get(n).blob.type || 'image/jpeg' }));
   }
   flash('Preparing to continue training …', 60000);
   let g, engine, stateIter = null, recipe = null;
@@ -3755,10 +3747,7 @@ async function compressSog(gen) {
 
 /** The viewer link of a shared scene — index.html explicitly (the bare
  *  /splat-js URL 301s through the CDN and drops its query). */
-const shareLinkOf = (spaceId) => {
-  const path = location.pathname.endsWith('.html') ? location.pathname : location.pathname.replace(/\/$/, '') + '/index.html';
-  return `${location.origin}${path}?space=${encodeURIComponent(spaceId)}`;
-};
+const shareLinkOf = (spaceId) => `${appPage()}?space=${encodeURIComponent(spaceId)}`;
 const SHARE_ICON = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="sh">' +
   '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>' +
   '<path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>';
@@ -4726,9 +4715,9 @@ async function mountWall() {
   try {
     const { fetchGallery, fetchMine } = await import('./share.js');
     const { whoAmI } = await import('./arrival.js');
-    const [{ items }, capTile, myShares, me] = await Promise.all([
+    const [{ items }, captures, myShares, me] = await Promise.all([
       fetchGallery({ count: 48 }),   // the API's page cap; the wall shows every listed scene
-      lastCaptureTile().catch(() => null),
+      listCaptures(),
       hasToken() ? fetchMine().catch(() => []) : Promise.resolve([]),
       hasToken() ? whoAmI().catch(() => null) : Promise.resolve(null),
     ]);
@@ -4740,7 +4729,7 @@ async function mountWall() {
     // the visitor's own content (capture, runs, shares) lives on its own tab
     const presetIds = presetSpaceIds();
     const own = [];
-    if (capTile) own.push(capTile);
+    for (const rec of captures) own.push(captureTile(rec));
     for (const t of runTiles) own.push(t);
     // the presets are benchmarks even for the account that owns them
     const runSpaces = new Set(runTiles.map((t) => t.dataset && t.dataset.spaceId).filter(Boolean));

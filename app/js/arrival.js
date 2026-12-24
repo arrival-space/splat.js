@@ -42,22 +42,24 @@ function randomString(n) {
   return [...a].map((v) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[v % 62]).join('');
 }
 
-const redirectUri = () => location.origin + location.pathname;
+/** The app's page, from any page of it: sign-ins come back to it, shared links open in it.
+ *  Always index.html: the bare /splat-js address loses its query on the way through the CDN. */
+export const appPage = () => new URL('index.html', document.baseURI).href;
 
 /** RFC 7591 dynamic registration, once per origin+API host. */
 async function getClient() {
   const cached = localStorage.getItem(LS_CLIENT);
   if (cached) {
     const c = JSON.parse(cached);
-    if (c.redirect_uris && c.redirect_uris.includes(redirectUri())) return c;
+    if (c.redirect_uris && c.redirect_uris.includes(appPage())) return c;
   }
   const res = await fetch(`${API_BASE}/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       client_name: 'Splat.js',
-      client_uri: location.origin + location.pathname,
-      redirect_uris: [redirectUri()],
+      client_uri: appPage(),
+      redirect_uris: [appPage()],
       grant_types: ['authorization_code'],
       response_types: ['code'],
       token_endpoint_auth_method: 'none',
@@ -153,7 +155,7 @@ async function signInRoundTrip(onStatus, popup) {
 
   const auth = new URL(`${API_BASE}/authorize`);
   auth.searchParams.set('client_id', client.client_id);
-  auth.searchParams.set('redirect_uri', redirectUri());
+  auth.searchParams.set('redirect_uri', appPage());
   auth.searchParams.set('response_type', 'code');
   auth.searchParams.set('code_challenge', challenge);
   auth.searchParams.set('code_challenge_method', 'S256');
@@ -184,7 +186,7 @@ async function signInRoundTrip(onStatus, popup) {
     body: new URLSearchParams({
       grant_type: 'authorization_code',
       code,
-      redirect_uri: redirectUri(),
+      redirect_uri: appPage(),
       client_id: client.client_id,
       code_verifier: verifier,
     }),

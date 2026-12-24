@@ -19,7 +19,7 @@ export async function seedCapture(page, query = '') {
       files.push({ name, blob: await r.blob() });
     }
     const store = await import('/app/js/store.js');
-    await store.saveLastCapture({ kind: 'photos', created: Date.now(), files });
+    await store.saveCapture({ kind: 'photos', created: Date.now(), files });
     return files.length;
   });
   if (n !== 12) throw new Error(`seeded ${n} photos, expected 12`);
