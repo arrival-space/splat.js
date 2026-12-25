@@ -12,10 +12,11 @@ import { buildReconJson } from './session_io.js';
 import { plyToSog } from './sog.js';
 import { recall } from './seen.js';
 
-const POINTS = 15000;   // of the scan's and the solve's, three splats each: more cost time and add little
+const POINTS = 10000, SPLATS = 120000;   // to begin with, three splats each · at most: they are added where the picture is wrong
+const PER_PHOTO = 1500;   // and no more splats than that: 14 photographs do not hold 40000 together, and got worse with every step
 const STAGES = [[2, 300], [1, 900], [0, Infinity]];   // pictures halved so many times, until this step: small ones are quicker
 const SIZES = STAGES.length;
-const FIRST = 1200;   // steps before it stops: from 1500 on splats are moved and added, and need steps to settle
+const FIRST = 1200;   // steps before it stops
 
 // The trainer's buffers for the view are made once, for the whole screen either way up:
 // a canvas with more pixels than that hangs the GPU, and the page grows when a phone is
@@ -33,17 +34,19 @@ export function fit(canvas) {
  *  Resolves when there is something to see; onStep(what, share of that time gone by) until
  *  then, onDone after either half. */
 export async function startPreview(canvas, { photos, points, frame }, { iters = 3000, onStep = () => {}, onDone = () => {}, onLost = () => {} } = {}) {
+  const most = Math.min(SPLATS, PER_PHOTO * photos.length), start = Math.min(POINTS, Math.floor(most / 3));
   const DECAY = 0.75 * iters;   // the positions' rate falls over both halves
   const session = createSession({
-    maxIters: FIRST, holdout: -1, refineEvery: 500, initTarget: 2 * POINTS, lowMem: true,
+    maxIters: FIRST, holdout: -1, refineFrom: 599, refineEvery: 700, initTarget: 2 * start, lowMem: true,
     gpuChunkMs: 100, fenceRing: 2, viewEvery: 1000,   // the page stays quick, the view may turn
     maxViewW: screenW + 32, maxViewH: screenH + 32,   // and a tile or two, for another shape of the same size
     // measured 2026-12-25 on three walks, on photographs left out: the structural loss inside the
     // tile +0.3 dB and by far the sharpest, a cool-down before it stops +0.35, every photograph
-    // once before any comes again +0.15, no pull on the opacity +0.15 and 8 % quicker
+    // once before any comes again +0.15, no pull on the opacity +0.15 and 8 % quicker, twice the
+    // splats from step 600 on, instead of half as many again from the start, +0.2
     trainer: {
       maxIters: FIRST, lrFinalFrom: 0.85, lrDecayFrac: DECAY / FIRST, epochs: true, tileSsim: 0.15, opacityReg: 0,
-      shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.15, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25, posLrScale: 2, sizeLrScale: 4, turnLrScale: 5,
+      shDeg: 0, maxSplats: most, capMult: 8, growRate: 1, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25, posLrScale: 2, sizeLrScale: 4, turnLrScale: 5,
     },
   });
   session.on('log', (m) => console.log('[preview]', m));
@@ -65,12 +68,12 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
       recon = await session.solve({ ...solveTierOpts('quick'), workers: 4, uiYield: true, focalPx: frame.f * s, pairRelax: false, interimBAMaxPoints: 20 * photos.length, _feats: known.map((k) => k.feats) });
       if (recon.cams.length < 0.8 * frames.length) throw new Error(`${recon.cams.length} of ${frames.length} photos placed`);
       const solved = recon.cams.map((c) => ({ from: of(frames[c.imgIdx]), to: c }));
-      recon.points = thin([...along(thin(points), solved), ...recon.points]);
+      recon.points = thin([...along(thin(points, start), solved), ...recon.points], start);
     } catch (e) {   // too little to compare: the scan's own cameras
       console.warn('[preview] not solved', e);
       frames = session.useFrames(load().map((k) => k.frame));
       recon = session.useReconstruction({
-        k1: frame.k1, k2: frame.k2, points: thin(points), upright: true,   // the scan's were turned already
+        k1: frame.k1, k2: frame.k2, points: thin(points, start), upright: true,   // the scan's were turned already
         cams: frames.map((im, i) => ({ R: of(im).R, t: of(im).t, imgIdx: i, f: frame.f * s, cx: im.fw / 2, cy: im.fh / 2 })),
       });
       undistortFrames(frames, recon);
@@ -139,7 +142,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
 
 const order = (im) => +im.name.slice(1);   // p0, p1, … as given to load()
 
-const thin = (points) => (points.length <= POINTS ? points : Array.from({ length: POINTS }, (_, i) => points[Math.floor(i * points.length / POINTS)]));
+const thin = (points, n) => (points.length <= n ? points : Array.from({ length: n }, (_, i) => points[Math.floor(i * points.length / n)]));
 
 /** the scan's points, each moved like the nearest photograph that has it near its middle */
 function along(points, cams) {

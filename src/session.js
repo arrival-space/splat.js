@@ -80,6 +80,8 @@ export function undistortFrames(frames, recon) {
  * @property {GPUDevice} [device]        host-owned WebGPU device to share
  * @property {number} [maxIters=60000]   auto-stop; trainer schedules scale to it
  * @property {number} [itersPerFrame=15] training batch per animation frame
+ * @property {number} [refineEvery=2500]  iterations between refines (dead splats moved, new ones added)
+ * @property {number} [refineFrom=1500]  the first comes after this iteration
  * @property {number} [viewEvery=500]  ms between drawings of a view that stands, while training
  * @property {number} [initTarget=60000] initial Gaussian count (grows during training)
  * @property {number|'auto'|null} [holdout='auto']  frame excluded from training
@@ -885,7 +887,7 @@ export class Session {
       const tEnc = performance.now() - t0;
 
       // periodic refinement: relocate dead splats + grow capacity (MCMC-lite)
-      if (trainer.iter > 1500 &&
+      if (trainer.iter > (this.opts.refineFrom ?? 1500) &&
           trainer.iter - (trainer.lastRefine || 0) >= (this.opts.refineEvery ?? 2500)) {
         trainer.lastRefine = trainer.iter;
         const r0 = performance.now();

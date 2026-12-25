@@ -29,6 +29,8 @@ Speed cell base: `set=truck&iters=30000&seed=1&gtrecon=/scratch/truck_solve_nf80
 | Shuffled epochs | +0.00 on top of `lrFinal` (12-22) | truck 10k, one seed | chaos of ±0.07 between unpaired runs | several seeds if retested |
 | `relocTaper` | neutral, 16 % dead | 30k | none | leave; the stop at the anneal end covers it |
 | Aspect refinement on sparse sets | drifted to 1.045 on the statue | 34 photos, 2.5k features | feature starvation | consider locking below N images; measured ±0.5 on 3 views only |
+| Structural loss inside the tile, `trainer.tileSsim` 0.15 (12-25) | the preview's default: +0.3 dB and +0.05 SSIM at 1200 steps, no time | 480 px scans; full run's defaults for 12k steps there: +0.13 dB, +0.014 SSIM, 6 % quicker | never tried at native size or on truck / garden | **retest first**: speed cell with `tileSsim` 0.05 and 0.15 against `ssimWeight` 0.2 |
+| First splats from the photographs (depth filled in from the scan's points, flat patches, small where there is detail) | +1.4 dB after 200 steps, gone by 600, -0.7 to -1 dB on one of two scans at the end (12-25) | scan points with strays, 480 px | wrong depths at the edges of things | worth another look only with dense, clean depth |
 | Pixel-tolerance scaling with feature frame | neutral | statue | not the limiter | kept (correct in principle) |
 
 ## How to use
