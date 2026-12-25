@@ -327,7 +327,7 @@ function paint(now) {
   if (making && preview) sharper();
   else if (making) clock(now);
   if (flown) { pose = path.step(Math.min(0.1, (now - flown) / 1000)); flown = now; }
-  const p = review ? orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist) : pose;
+  const p = review ? byHand() : pose;
   if (preview) {   // drawn when the view moves; while it is trained it refreshes itself
     const at = JSON.stringify([p, innerWidth, innerHeight]);
     if (at !== preview.at) { preview.at = at; preview.look(p); }
@@ -385,7 +385,7 @@ function sharper() {
 
 /** along the walk, from the point of it nearest to here */
 function fly() {
-  const { R, t } = review ? orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist) : pose;
+  const { R, t } = review ? byHand() : pose;
   path.from(camCentre({ R, t }));
   review = null;
   flown = performance.now();
@@ -494,6 +494,9 @@ function toStart(cams = cloud.poses) {
   path = flight(cams);
   pose = path ? path.step(0) : cams[0];
 }
+
+/** where the camera is, turned by hand */
+const byHand = () => orbit(review.R, review.pivot, review.up, review.yaw, review.pitch, review.dist);
 
 /** the view from a pose, to be turned about the middle of what it sees */
 function around({ R, t }) {
@@ -670,6 +673,13 @@ function turnable() {
   return true;
 }
 
+/** the camera sideways, so that what is in the middle of the view goes along by x, y pixels */
+function slide(x, y) {
+  const { R } = byHand(), s = review.dist / (frame.f * Math.max(innerWidth / frame.w, innerHeight / frame.h));
+  review.pivot = review.pivot.map((v, k) => v - s * (R[k] * x + R[3 + k] * y));
+}
+
+/** one finger turns the view, two move it and pinch it nearer */
 function dragging() {
   const held = new Map();
   let spread = 0;
@@ -690,6 +700,7 @@ function dragging() {
       const [a, b] = [...held.values()].map((f) => f.at), d = Math.hypot(a[0] - b[0], a[1] - b[1]);
       if (spread) review.dist *= spread / d;
       spread = d;
+      slide((at[0] - was[0]) / held.size, (at[1] - was[1]) / held.size);
     }
   });
   cv.addEventListener('wheel', (e) => { if (turnable()) { review.dist *= Math.exp(e.deltaY * 0.001); touched = performance.now(); } }, { passive: true });
