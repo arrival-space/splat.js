@@ -156,6 +156,17 @@ export class Coverage {
     return parts;
   }
 
+  /** the share of the points in a view that are not photographed from about there; parts: from() its place */
+  left(view, parts) {
+    const from = { ...view, C: centre(view) }, d = [0];
+    let n = 0, open = 0;
+    for (const [kf, how] of parts) {
+      const { X } = this.parts.get(kf);
+      for (let k = 0; k < how.length; k++) if (this._cell(from, X, 3 * k, d) >= 0) { n++; if (how[k] < 128) open++; }
+    }
+    return n ? open / n : 0;
+  }
+
   /** { share: 0..1 of everything, parts: [[keyframe, Uint8Array 0..255 per point]] } */
   state() {
     const parts = [];

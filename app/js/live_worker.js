@@ -92,13 +92,15 @@ const roles = {
     const start = () => { map = new DenseMap({ w, h, f: 0, cx: (w - 1) / 2, cy: (h - 1) / 2 }); colours = new Map(); cover = new Coverage({ w, h }); };
     start();
     // while walking: what is left from here; at the end: from anywhere
-    let here = null, later = 0;
+    let here = null, deep = 0, later = 0;   // deep: how far away what is in view is
     const tell = (here) => {
       const t0 = performance.now(), { share, parts } = cover.state();
-      postMessage({ type: 'cover', segment, share, parts: here ? cover.from(centre(here)) : parts, ms: performance.now() - t0 });
+      const now = here ? cover.from(centre(here)) : parts;
+      postMessage({ type: 'cover', segment, share, parts: now, left: here ? cover.left(here, now) : 0, deep, ms: performance.now() - t0 });
     };
-    const soon = (pose) => {   // a few times a second, whatever comes in
+    const soon = (pose, { near, far }) => {   // a few times a second, whatever comes in
       here = pose;
+      deep = Math.sqrt(near * far);
       later = later || setTimeout(() => { later = 0; if (here) tell(here); }, 200);
     };
     port.onmessage = ({ data: m }) => {
@@ -114,7 +116,7 @@ const roles = {
       if (m.type === 'photo') {
         const pose = anchored(m.at, map.poses);
         cover.photo(pose, Math.sqrt(m.range.near * m.range.far));
-        soon(pose);
+        soon(pose, m.range);
         return;
       }
       if (m.type === 'end') { here = null; tell(); return; }
@@ -126,7 +128,7 @@ const roles = {
       for (let k = 0; k < r.n; k++) for (let a = 0; a < 3; a++) rgb[3 * k + a] = c[4 * r.px[k] + a];
       cover.add(r.kf, r, m.f);
       postMessage({ type: 'points', segment, kf: r.kf, n: r.n, f: m.f, xyz: r.xyz, rgb, ms: performance.now() - t0 }, [rgb.buffer]);
-      soon(m.poses[r.kf]);
+      soon(m.poses[r.kf], m.range);
     };
   },
 

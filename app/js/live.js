@@ -11,6 +11,7 @@ import { PointView, orbit } from './pointview.js';
 import { saveCapture, loadLastCapture } from './store.js';
 import { hasToken, onLogin } from './arrival.js';
 import { qrSvg } from './qr.js';
+import { Guide } from './tips.js';
 import { feelGravity, upNow } from './gravity.js';
 import { upright, stood } from '../../src/upright.js';
 import { shareButton } from './capture_file.js';
@@ -45,7 +46,8 @@ let turned = false, size = '';    // the phone is held the other way than at the
 const encoding = { n: 0, since: 0, ms: 0, skipped: 0 };   // photographs being encoded, how long, frames skipped meanwhile
 let want = false, best = null, bestUp = null;   // the shutter wants the full picture · the best one so far (ImageBitmap) · where up was in it
 const grabs = new Map();          // frame id -> its full picture, on its way
-let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much of it is covered
+let photos = [], share = 0, left = 0;   // [{ id, segment, at, soft, blob }] · how much is covered from everywhere walked · how much in view is not from here
+const guide = new Guide();        // what to do next
 const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, begun = false, done = false;   // begun: Start was pressed, until then the first view is lined up
 let making = false;               // the first splat is being made
@@ -69,7 +71,6 @@ const SAY = {
   going: 'Point at something already scanned',
   turned: 'Turn the phone back the way it was',
   again: 'Starting over. Move slowly sideways',
-  tracking: '',
 };
 
 // ---- frames in ----
@@ -132,10 +133,9 @@ async function shot(id, s, up) {
   if (!s) return;
   if (s.keep) { if (best) best.then((b) => b && b.close()); best = picture; bestUp = up; }
   if (!s.close) return;
-  const photo = { id, segment, at: s.at, up: bestUp, blob: null }, taken = best;
+  const photo = { id, segment, at: s.at, up: bestUp, soft: !!s.soft, blob: null }, taken = best;
   best = null;
   photos.push(photo);
-  if (s.soft) soft++;
   const bitmap = await taken;
   if (!bitmap) return;
   if (!encoding.n++) encoding.since = performance.now();
@@ -166,8 +166,9 @@ function lineUp() {
   sent.clear(); cloud.clear();
   begun = busy = turned = everTracked = cameraOn = going = false;
   state = 'init'; pose = nearest = kept = link = null; created = 0;
-  segment = lost = found = keyframes = share = soft = encoding.n = gaps.length = 0;
+  segment = lost = found = keyframes = share = left = encoding.n = gaps.length = 0;
   photos = []; views = [];
+  guide.clear();
   drawCorners(null);
   look();
 }
@@ -221,14 +222,14 @@ const on = {
     ms.back.push(performance.timeOrigin + now - m.ended);
     sent.delete(m.id);
     if (done) return;
-    if (m.segment !== segment) { segment = m.segment; cloud.clear(); photos = []; views = []; share = 0; }
+    if (m.segment !== segment) { segment = m.segment; cloud.clear(); photos = []; views = []; share = left = 0; guide.clear(); }
     if (m.lost > lost) { lostAt = now; nearest = null; showView(); }   // it can be found again within the same frame
     if (m.searched && (!nearest || m.searched.agreed - nearest.agreed || m.searched.matched - nearest.matched) > 0) nearest = m.searched;
     if (m.found > found) { gaps.push((now - lostAt) / 1000); if (going) lockExposure(stream.getVideoTracks()[0]).catch(() => {}); going = false; }
     state = m.state; lost = m.lost; found = m.found; keyframes = m.keyframes;
     if (m.key) keepView();
     frame.f = m.f;
-    if (state === 'tracking') { pose = { R: m.R, t: m.t }; everTracked = true; } else pose = null;
+    if (state === 'tracking') { pose = { R: m.R, t: m.t }; everTracked = true; guide.move(now, pose, up); } else pose = null;
     if (m.poses) cloud.poses = m.poses;
     shot(m.id, m.shot, up);
     drawCorners(m.corners);
@@ -246,7 +247,7 @@ const on = {
     const p = photos.find((q) => q.id === m.id);
     if (p) p.seen = m.seen;
   },
-  cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; cloud.cover(m.parts); look(); } },
+  cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; left = m.left; guide.depth(m.deep); cloud.cover(m.parts); look(); } },
   settled(m) { rested = true; settled(m); },
   points(m) { ms.dense.push(m.ms); if (m.segment === segment) cloud.add(m, performance.now()); },
   adjust(m) { (m.focal ? ms.focal : ms.adjust).push(m.ms); },
@@ -261,10 +262,11 @@ function look() {
   $('cloud').style.opacity = done ? (preview ? 0 : making ? 0.35 : 1) : cameraOn || !begun ? 0 : 1;
   $('first').hidden = !preview;
   $('numbers').hidden = !$('first').hidden;
-  $('photos').hidden = !photos.length || making;
+  $('photos').hidden = !done || !photos.length || making;
   $('making').hidden = !making;
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
   $('begin').hidden = begun;
+  $('stop').disabled = photos.length < ENOUGH || !cloud || !cloud.count;
   $('lens').hidden = begun || !wider;
   $('lens').textContent = wide ? 'Normal lens' : 'Wide lens';
   $('camera').hidden = $('stop').hidden = !begun || done;
@@ -282,17 +284,18 @@ function look() {
   $('full').hidden = !saved() || APP || first === 'splat';
   $('improve').hidden = !done || making || ($('sharper').hidden && $('full').hidden);
   sayPhotos();
-  $('photos').classList.toggle('saved', done);
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('camera').classList.toggle('points', cameraOn);
   $('last').hidden = $('again').hidden = done || state !== 'lost';
-  $('say').textContent = done ? (making ? '' : preview ? name() : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+  $('say').textContent = done ? (making ? '' : preview ? name() : 'Orange: not photographed from everywhere you walked')
+    : begun && !turned && state === 'tracking' ? guide.say(performance.now(), { photos, enough: ENOUGH, left: cameraOn ? 0 : left, poses: cloud.poses })
+    : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state === 'lost' ? 'lost' : everTracked ? 'again' : 'start'];
 }
 
 /** the line under the title, and small in it that the preview goes on getting sharper */
 function sayPhotos() {
-  const n = photos.length, on = done && preview && preview.improved() && !preview.finished() && `${Math.round(100 * preview.trained())} %`;
-  const text = !done && n < ENOUGH ? `${n} of at least ${ENOUGH} photos` : `${n} photos${saved() ? ' · saved' : ''}`, more = on ? ` · ${resting ? 'paused at' : 'getting sharper'} ${on}` : '';
+  const n = photos.length, on = preview && preview.improved() && !preview.finished() && `${Math.round(100 * preview.trained())} %`;
+  const text = `${n} photos${saved() ? ' · saved' : ''}`, more = on ? ` · ${resting ? 'paused at' : 'getting sharper'} ${on}` : '';
   if (text + more !== $('photos').textContent) $('photos').replaceChildren(text, Object.assign(document.createElement('span'), { textContent: more }));
 }
 
@@ -318,7 +321,7 @@ const NUMBERS = new URLSearchParams(location.search).has('numbers');   // ?numbe
 function numbers() {
   return `${cloud.count} points · ${keyframes} keyframes · ${lost} lost, ${found} found${gaps.length ? ` after ${gaps.map((s) => s.toFixed(1)).join(', ')} s` : ''}\n${ms.frame.length ? (1000 / at(ms.frame, 0.5)).toFixed(0) : 0} fps · skipped ${skipped.init} before the map, ${skipped.tracking} in it, ${skipped.lost} lost\n` +
     `ms (median/p95): camera ${pair(ms.pump)} · track ${pair(ms.track)} · on screen after ${pair(ms.late)} · to the worker ${pair(ms.there)} · back ${pair(ms.back)}\n` +
-    `adjust ${pair(ms.adjust)} · focal ${pair(ms.focal)} · points ${pair(ms.dense)} · search ${pair(ms.find)}${nearest ? `, best ${nearest.matched} matched, ${nearest.followed} followed, ${nearest.agreed} agreed` : ''}\nphotos ${photos.length}, ${(100 * share).toFixed(0)} % covered, ${soft} soft, ${(photos.reduce((s, p) => s + (p.blob ? p.blob.size : 0), 0) / 1e6).toFixed(0)} MB · grab ${pair(ms.grab)} · jpeg ${pair(ms.jpeg)}, landmarks ${pair(ms.seen)}, ${(encoding.ms / 1000).toFixed(0)} s in all with ${encoding.skipped} skipped · cover ${pair(ms.cover)} · focal length ${frame ? (frame.f / EDGE).toFixed(3) : '—'}`;
+    `adjust ${pair(ms.adjust)} · focal ${pair(ms.focal)} · points ${pair(ms.dense)} · search ${pair(ms.find)}${nearest ? `, best ${nearest.matched} matched, ${nearest.followed} followed, ${nearest.agreed} agreed` : ''}\nphotos ${photos.length}, ${(100 * share).toFixed(0)} % covered, ${photos.filter((p) => p.soft).length} soft, ${(photos.reduce((s, p) => s + (p.blob ? p.blob.size : 0), 0) / 1e6).toFixed(0)} MB · grab ${pair(ms.grab)} · jpeg ${pair(ms.jpeg)}, landmarks ${pair(ms.seen)}, ${(encoding.ms / 1000).toFixed(0)} s in all with ${encoding.skipped} skipped · cover ${pair(ms.cover)} · focal length ${frame ? (frame.f / EDGE).toFixed(3) : '—'}`;
 }
 
 function paint(now) {
@@ -793,11 +796,7 @@ $('sh-send').addEventListener('click', () => navigator.share({ title: $('sh-titl
 $('begin').addEventListener('click', begin);
 $('lens').addEventListener('click', changeLens);
 $('again').addEventListener('click', lineUp);
-$('stop').addEventListener('click', () => {
-  if (photos.length >= ENOUGH && cloud.count) { finish(); return; }
-  $('err2').textContent = 'Not enough photos yet. Keep moving, slowly and sideways.';
-  setTimeout(() => { $('err2').textContent = ''; }, 5000);
-});
+$('stop').addEventListener('click', finish);
 for (const id of ['splat', 'full']) $(id).addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
 $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
