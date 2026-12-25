@@ -911,13 +911,13 @@ async function connectServer(code) {
   const c = document.createElement('div');
   c.className = 'upcard failcard';
   const say = (title, text, ok = '') => { c.innerHTML = `<b>${title}</b><p>${esc(text)}</p>${ok && `<div class="upcard-row"><button class="btn btn-accent">${ok}</button></div>`}`; };
-  say('Connecting to your server', 'One moment …');
+  say('Connecting to the server', 'One moment …');
   document.body.appendChild(c);
   try {
     await connect(code);
     follow(fromServer);
     mountWall();
-    say('This phone is connected', 'Your computer can make your scans in full quality now. After a scan, press Improve. For a scan on this page, press ⋯.', 'Good');
+    say('This phone is connected', 'The computer this link came from can make your scans in full quality now. It gets the photos of those you send. After a scan, press Improve. For a scan on this page, press ⋯.', 'Good');
   } catch (e) { say('Not connected', `${e.message}. A link is good for one phone and for one day.`, 'Close'); }
   c.querySelector('button').addEventListener('click', () => c.remove());
 }
