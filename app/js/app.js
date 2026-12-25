@@ -17,6 +17,7 @@ import { readCapture, shareButton } from './capture_file.js';
 import { qrSvg } from './qr.js';
 import { sendToArrival, getToken, hasToken, focusSignIn, onLogin, shareLink, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
+import { hasServer, connect, sendScan, follow, jobOf, canSend, sayJob } from './server.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
 import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
@@ -643,10 +644,13 @@ function boot() {
 
   // a shared result: load it straight into the done-state viewer
   if (EMBED) startEmbed();
-  else if (mp.has('capture')) startCapture();
+  else if (mp.has('capture')) startCapture(+mp.get('capture'));
+  else if (mp.has('scan')) openScanned(+mp.get('scan'));
   else if (mp.get('space')) restoreShared(mp.get('space'));
   else if (mp.get('model')) restoreSession({ url: mp.get('model'), reconUrl: mp.get('recon') });
   else mountWall();
+  if (location.hash.startsWith('#server=')) connectServer(location.hash.slice(8));
+  else if (hasServer()) follow(fromServer);
   if (mp.has('phone')) phoneOrHere();   // Scan yours, on a computer
   // ?admin: the community moderation sheet over the home wall
   if (mp.has('admin')) {
@@ -724,10 +728,19 @@ async function startEmbed() {
 }
 
 /** ?capture=1: a live scan (live.js) has just stored its photographs and wants the
- *  splat. The address forgets it, so a reload is the front page, not a new run. */
-function startCapture() {
+ *  splat; or the one that was `created` then. The address forgets it, so a reload is
+ *  the front page, not a new run. */
+async function startCapture(created) {
   history.replaceState(null, '', location.pathname);
-  openScan();
+  openScan((await listCaptures()).find((c) => c.created === created));
+}
+
+/** ?scan=<created>: the splat this device has of a scan */
+async function openScanned(created) {
+  const { listRuns, previewId } = await import('./store.js');
+  const run = (await listRuns()).find((r) => r.id === previewId(created));
+  history.replaceState(null, '', location.pathname);
+  if (run) openRun(run); else mountWall();
 }
 
 /** a live scan's photographs into the solve: rec, or the ones this device stored last */
@@ -865,6 +878,50 @@ async function openCaptureSet(rec = null) {
   return set;
 }
 
+/** what there is of a scan, or what the server is doing with it (server.js) */
+const scanState = (rec, run) => { const job = jobOf(rec.created); return job ? sayJob(job) : run ? (run.full ? 'full quality' : 'preview') : 'saved'; };
+
+/** a scan of this phone to the computer that makes it in full quality */
+async function toServer(rec, run) {
+  const name = run ? run.name : `Scan, ${new Date(rec.created).toLocaleDateString([], { day: 'numeric', month: 'long' })}`;
+  try {
+    await sendScan({ ...rec, name }, (i, of) => sayOnTile(rec.created, `sending ${i + 1} of ${of}`));
+    fromServer(rec.created);
+  } catch (e) {
+    console.error(e);
+    sayOnTile(rec.created, `not on the server: ${e.message}`);
+  }
+}
+
+function sayOnTile(scan, text) {
+  const at = document.querySelector(`[data-scan="${scan}"] .galstate`);
+  if (at) at.textContent = text;
+}
+
+/** something is new about a scan on the server */
+function fromServer(scan) {
+  const job = jobOf(scan);
+  if (job) sayOnTile(scan, sayJob(job));
+  if (!$('start').hidden && (!job || job.state === 'failed')) { saveWallState(); mountWall(); }   // its menu is another one now
+}
+
+/** the link of a computer that will make this phone's scans */
+async function connectServer(code) {
+  history.replaceState(null, '', location.pathname);
+  const c = document.createElement('div');
+  c.className = 'upcard failcard';
+  const say = (title, text, ok = '') => { c.innerHTML = `<b>${title}</b><p>${esc(text)}</p>${ok && `<div class="upcard-row"><button class="btn btn-accent">${ok}</button></div>`}`; };
+  say('Connecting to your server', 'One moment …');
+  document.body.appendChild(c);
+  try {
+    await connect(code);
+    follow(fromServer);
+    mountWall();
+    say('This phone is connected', 'Your computer can make your scans in full quality now. After a scan, press Improve. For a scan on this page, press ⋯.', 'Good');
+  } catch (e) { say('Not connected', `${e.message}. A link is good for one phone and for one day.`, 'Close'); }
+  c.querySelector('button').addEventListener('click', () => c.remove());
+}
+
 /** an own capture, restored from this device's storage — a tile for the
  *  wall's This device tab. Every set lives on the Scenes wall; PRESETS stay
  *  as data: gates, data deploys and the official samples' sources. */
@@ -881,7 +938,8 @@ function captureTile(rec, run = null, sh = null) {
   b.innerHTML = `
     <button class="run-menu" title="Options">⋯</button>
     <span class="galname">${run ? esc(run.name) : `${rec.scan ? 'Scan · ' : ''}${rec.files.length} photos`}</span>
-    <span class="galmeta">${run ? `${rec.files.length} photos · ` : ''}${capWhen ? `${capWhen} · ` : ''}${run ? 'preview' : 'saved'}</span>`;
+    <span class="galmeta">${run ? `${rec.files.length} photos · ` : ''}${capWhen ? `${capWhen} · ` : ''}<span class="galstate">${scanState(rec, run)}</span></span>`;
+  if (rec.scan) b.dataset.scan = rec.created;
   if (run && run.spaceId) b.dataset.spaceId = run.spaceId;
   const img = Object.assign(new Image(), { src: URL.createObjectURL(rec.files[0].blob), alt: '' });
   b.prepend(img);
@@ -893,6 +951,7 @@ function captureTile(rec, run = null, sh = null) {
       open(set);
       if (!WALL_FIRST) showDetail(set);
     } },
+    rec.scan && hasServer() && !(run && run.full) && canSend(rec.created) && { label: 'Full quality on the server', act: () => toServer(rec, run) },
     ...(run ? runShareItems(run, sh) : []),
     { label: 'Share photos', act: () => shareCapture(rec) },
     { label: 'Delete', danger: true, act: async () => {

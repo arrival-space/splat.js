@@ -1,4 +1,4 @@
-// Minimal static file server for the prototype: node serve.mjs [port]
+// Minimal static file server for the prototype: node serve.mjs [port] [host]
 // Also accepts POST /scratch/<name>.json — writes the body to scratch/<name>.json
 // (used by automation to get results out of the browser without the clipboard).
 import { createServer } from 'node:http';
@@ -43,4 +43,4 @@ createServer(async (req, res) => {
     res.writeHead(404);
     res.end('not found');
   }
-}).listen(port, () => console.log(`serving ${root} on http://localhost:${port}/`));
+}).listen(port, process.argv[3], () => console.log(`serving ${root} on http://localhost:${port}/`));

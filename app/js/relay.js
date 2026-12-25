@@ -8,6 +8,8 @@
 // A message is what is known of it (JSON) and a blob: { hello } when the phone opens the
 // scan, then { scan, i, of, name, exif, pose } with each photograph.
 //
+// server.js uses both sides, for a computer that trains the scans of a phone.
+//
 // The arrival.space app loads this file too (client_git react-ui vid2-splat/phone-scan.tsx),
 // for the QR code in its own window.
 import { API_BASE } from './arrival.js';
@@ -16,7 +18,7 @@ import { qrSvg } from './qr.js';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const b64 = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 
-const newSecret = () => b64(crypto.getRandomValues(new Uint8Array(16)));
+export const newSecret = () => b64(crypto.getRandomValues(new Uint8Array(16)));
 
 /** the secret as the two use it: the key, and the address they meet at */
 async function meeting(secret, me, api) {
@@ -28,13 +30,17 @@ async function meeting(secret, me, api) {
   };
 }
 
-/** The phone's side: send(about, blob) is done when the computer has it. It keeps trying for
- *  a minute, and throws when the computer is gone or the code is another phone's. */
-export async function phoneSide(secret) {
-  // the same phone after a reload, or a second look at the code
+/** the same phone after a reload, or a second look at the code */
+function known(secret) {
   const [of, was] = (localStorage.getItem('splatjs_relay') || '').split(' ');
   const me = of === secret ? was : newSecret();
   localStorage.setItem('splatjs_relay', `${secret} ${me}`);
+  return me;
+}
+
+/** The phone's side: send(about, blob) is done when the computer has it. It keeps trying for
+ *  a minute, and throws when the computer is gone or the code is another phone's. */
+export async function phoneSide(secret, me = known(secret)) {
   const { key, url } = await meeting(secret, me, API_BASE);
   return async (about, blob = new Blob()) => {
     const head = new TextEncoder().encode(JSON.stringify(about));
@@ -52,8 +58,8 @@ export async function phoneSide(secret) {
 /** The computer's side: open() tells whether the server is there; receive() hands every
  *  message to take(about, blob) until that returns true, the last one. false: the code
  *  expired before a phone read it. */
-async function computerSide(secret, api, signal) {
-  const { key, url } = await meeting(secret, newSecret(), api);
+export async function computerSide(secret, api, signal, me = newSecret()) {
+  const { key, url } = await meeting(secret, me, api);
   const ask = (more) => fetch(url + more, { signal });
   return {
     open: () => ask('&wait=0').then((r) => r.ok, () => false),
@@ -68,8 +74,9 @@ async function computerSide(secret, api, signal) {
           const data = await r.arrayBuffer();
           const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(0, 12) }, key, data.slice(12));
           const n = new Uint32Array(plain, 0, 1)[0];
+          const last = await take(JSON.parse(new TextDecoder().decode(plain.slice(4, 4 + n))), new Blob([plain.slice(4 + n)], { type: 'image/jpeg' }));
           got = 1;
-          if (take(JSON.parse(new TextDecoder().decode(plain.slice(4, 4 + n))), new Blob([plain.slice(4 + n)], { type: 'image/jpeg' }))) {
+          if (last) {
             await fetch(url, { method: 'DELETE' });
             return true;
           }

@@ -20,6 +20,7 @@ import { flight } from './flight.js';
 import { camCentre } from './viewport.js';
 import { readHandoff, leaveHandoff } from './handoff.js';
 import { phoneSide } from './relay.js';
+import { hasServer, sendScan, follow, forget, jobOf, canSend, sayJob } from './server.js';
 
 const EDGE = 480;                 // the tracker's frame, long edge
 const ENOUGH = 12;                // photographs for a splat, at least (as for a video in app.js)
@@ -60,6 +61,7 @@ let preview = null;               // the first splat (preview.js), while it is u
 let computer = null, kept = null;  // sends to the computer whose QR code was read (relay.js) · the photographs as stored
 let settled = null;               // resolves the wait in finish()
 let created = 0;                  // when this scan was first kept, its name in the store
+let job = null, sending = '', full = false;   // on the server (server.js): what it does with this scan · how far the photographs are · it is back, in the store
 let resting = false;              // the preview is not trained on just now
 let packed = null, packing = null, link = null;   // the preview as a file: { sog, … } · one is on its way · its link { link, spaceId, of: that file, guest: not in an account }
 let stored = null;                // the file that is in the store, with the scan
@@ -166,7 +168,7 @@ function lineUp() {
   dropPictures();
   sent.clear(); cloud.clear();
   begun = busy = turned = everTracked = cameraOn = going = false;
-  state = 'init'; pose = nearest = kept = link = stored = null; created = 0;
+  state = 'init'; pose = nearest = kept = link = stored = null; created = 0; full = false;
   segment = lost = found = keyframes = share = left = encoding.n = gaps.length = 0;
   photos = []; views = [];
   guide.clear();
@@ -258,6 +260,7 @@ const on = {
 
 /** which of the two pictures is up: the camera until there is a map, the cloud after */
 function look() {
+  job = jobOf(created);
   const tracking = state === 'tracking';
   view.style.opacity = done ? 0 : (!tracking || cameraOn) ? 1 : 0.12;
   $('cloud').style.opacity = done ? (preview ? 0 : making ? 0.35 : 1) : cameraOn || !begun ? 0 : 1;
@@ -276,14 +279,16 @@ function look() {
   $('fly').classList.toggle('on', !!flown);
   $('more').hidden = !done || making || !rested || !cloud.count;
   $('share').hidden = !done || making || !saved() || EMBED || APP;
-  const first = computer ? 'topc' : preview && !$('share').hidden ? 'share' : 'splat';   // what to press next
+  const first = computer ? 'topc' : full ? 'splat' : preview && !$('share').hidden ? 'share' : 'splat';   // what to press next
+  $('splat').textContent = full ? 'Open full quality' : 'Train full quality';
   $('share').classList.toggle('btn-accent', first === 'share');
   $('topc').hidden = !done || !saved() || first !== 'topc';
   $('splat').hidden = !done || making || !saved() || first !== 'splat';
   $('after').hidden = !EMBED || $('splat').hidden;
   $('sharper').hidden = !preview || preview.finished();
   $('full').hidden = !saved() || APP || first === 'splat';
-  $('improve').hidden = !done || making || ($('sharper').hidden && $('full').hidden);
+  $('server').hidden = !saved() || APP || EMBED || full || !!sending || !hasServer() || !canSend(created);
+  $('improve').hidden = !done || making || full || ($('sharper').hidden && $('full').hidden && $('server').hidden);
   sayPhotos();
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('camera').classList.toggle('points', cameraOn);
@@ -296,7 +301,8 @@ function look() {
 /** the line under the title, and small in it that the preview goes on getting sharper */
 function sayPhotos() {
   const n = photos.length, on = preview && preview.improved() && !preview.finished() && `${Math.round(100 * preview.trained())} %`;
-  const text = `${n} photos${saved() ? ' · saved' : ''}`, more = on ? ` · ${resting ? 'paused at' : 'getting sharper'} ${on}` : '';
+  const there = full ? 'full quality is here' : sending ? `sending ${sending}` : job && job.state !== 'failed' && sayJob(job);
+  const text = `${n} photos${there ? ` · ${there}` : saved() ? ' · saved' : ''}`, more = on ? ` · ${resting ? 'paused at' : 'getting sharper'} ${on}` : '';
   if (text + more !== $('photos').textContent) $('photos').replaceChildren(text, Object.assign(document.createElement('span'), { textContent: more }));
 }
 
@@ -480,6 +486,8 @@ async function scanMore() {
     return;
   } finally { $('more').disabled = false; }
   if (preview) preview.stop();
+  forget(created);
+  full = false;
   preview = review = path = pose = packed = stored = null;
   flown = 0;
   done = rested = making = false;
@@ -540,9 +548,9 @@ async function keepPhotos() {
  *  made, when it is as sharp as it gets, and before the page is left. */
 async function keepPreview() {
   const of = preview;
-  if (!of || !saved()) return;
+  if (!of || !saved() || full) return;   // the store has the better one
   await pack(true);
-  if (preview !== of || !packed || packed === stored) return;
+  if (preview !== of || !packed || packed === stored || full) return;
   const { sog, recon, thumbBlob: thumb, stats: { splats, iter } } = packed, file = packed, now = Date.now();
   try {
     await saveRun({
@@ -604,6 +612,30 @@ async function toComputer(kept, go, err) {
     go.disabled = false;
     return false;
   }
+}
+
+// ---- full quality on the server (server.js) ----
+
+async function toServer() {
+  const scan = created;
+  $('err2').textContent = '';
+  try {
+    await sendScan({ created: scan, files: kept, name: name() }, (i, of) => { sending = `${i + 1} of ${of}`; look(); });
+  } catch (e) {
+    console.error('server', e);
+    $('err2').textContent = `Not on the server: ${e.message}. The photos are kept here.`;
+  }
+  sending = '';
+  look();
+}
+
+/** something is new about a scan on the server */
+function fromServer(scan) {
+  if (scan !== created) return;
+  job = jobOf(scan);
+  if (!job) full = true;
+  if (job && job.state === 'failed') $('err2').textContent = `The server could not make it: ${job.why}`;
+  look();
 }
 
 async function sendKept() {
@@ -820,7 +852,9 @@ $('begin').addEventListener('click', begin);
 $('lens').addEventListener('click', changeLens);
 $('again').addEventListener('click', lineUp);
 $('stop').addEventListener('click', finish);
-for (const id of ['splat', 'full']) $(id).addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
+for (const id of ['splat', 'full']) $(id).addEventListener('click', () => { if (preview) preview.stop(); location.href = full && id === 'splat' ? `index.html?scan=${created}` : EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
+$('server').addEventListener('click', toServer);
+if (hasServer()) follow(fromServer);
 $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
   try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }
