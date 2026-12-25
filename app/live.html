@@ -22,6 +22,7 @@
     background: linear-gradient(rgba(7, 9, 9, .75), rgba(7, 9, 9, 0)); text-align: center; }
   #say { font-size: 17px; font-weight: 600; min-height: 1.45em; }
   #photos { color: var(--accent); font-weight: 600; }
+  #photos.saved span { color: var(--accent); }
   #photos.saved { color: var(--paper); font-size: 13px; font-weight: 400; }
   #err2 { color: #f2a03f; }
   #numbers { font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre-wrap; }
@@ -40,6 +41,7 @@
   #making #time { color: var(--paper); font-variant-numeric: tabular-nums; }
   #making.up b, #making.up #time { display: none; }
   #making.up span { color: var(--paper); font-weight: 600; }
+  #making.rest .bar i { background: var(--dim); animation: none; }
   #making.up .bar { height: 3px; margin-top: 4px; }
   .bar { height: 6px; margin-top: 12px; border-radius: 3px; background: #2c3636; overflow: hidden; }
   .bar i { display: block; height: 100%; width: 100%; border-radius: 3px; background: var(--accent); transform-origin: left; transition: transform .4s; animation: alive 1.2s ease-in-out infinite alternate; }

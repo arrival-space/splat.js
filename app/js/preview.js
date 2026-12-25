@@ -125,6 +125,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     /** the other half */
     improve() { improved = true; session.trainer.opts.lrDecayFrac = DECAY / iters; session.continueFor(iters - FIRST); },
     improved: () => improved,
+    finished: () => session.trainer.iter >= iters,
     /** as it is now, for a link to it (share.js): the splat, its cameras and a picture of it */
     async file() {
       const picture = await snapshot(), { recon, frames, trainer } = session;
@@ -134,7 +135,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
       const facade = { opts: session.opts, model: session.model, lossHistory: session.lossHistory, trainer, frames: full, recon: { ...recon, cams: once.sort((a, b) => order(full[a.imgIdx]) - order(full[b.imgIdx])) } };
       return { sog, thumbBlob: picture, recon: buildReconJson({ session: facade, loadedFiles: full }), stats: { splats: trainer.n, iter: trainer.iter, psnrTrain: null, psnrTest: null } };
     },
-    /** the training rests while the view is turned by hand */
+    /** the training rests: the view is being moved, or taken into a file */
     hold: (on) => session.hold(on),
     stop() { session.dispose(); },
   };

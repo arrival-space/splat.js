@@ -48,15 +48,17 @@ const grabs = new Map();          // frame id -> its full picture, on its way
 let photos = [], share = 0, soft = 0;   // [{ id, segment, at, blob }], how much of it is covered
 const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, begun = false, done = false;   // begun: Start was pressed, until then the first view is lined up
-let making = false;               // the first splat is being made or improved
+let making = false;               // the first splat is being made
 let rested = false, going = false;   // after Done the tracker is ready to go on · it went on, and looks for the place
-const wait = { from: 0, share: 0, all: 0, seen: 0 };  // until there is something to see: since when · how far it is, 0..1 · seconds in all, 0 until that can be told · when there was
+const wait = { from: 0, share: 0, all: 0, seen: 0, more: 0 };  // until there is something to see: since when · how far it is, 0..1 · seconds in all, 0 until that can be told · when there was · seconds for the rest of the training
 let path = null, flown = 0;       // the camera on the walk's own path (flight.js) · when it last moved, 0: it stands
 let review = null;                // turned by hand: { R, pivot, up, yaw, pitch, dist }
+let touched = 0;                  // when that last moved the view
 let preview = null;               // the first splat (preview.js), while it is up
 let computer = null, kept = null;  // sends to the computer whose QR code was read (relay.js) · the photographs as stored
 let settled = null;               // resolves the wait in finish()
 let created = 0;                  // when this scan was first kept, its name in the store
+let resting = false;              // the preview is not trained on just now
 let packed = null, link = null;   // the preview as a file: { sog, … }, or on its way · its link { link, spaceId, of: that file, guest: not in an account }
 let linking = false;              // it is on its way to its link
 
@@ -276,15 +278,22 @@ function look() {
   $('topc').hidden = !done || !saved() || first !== 'topc';
   $('splat').hidden = !done || making || !saved() || first !== 'splat';
   $('after').hidden = !EMBED || $('splat').hidden;
-  $('sharper').hidden = !preview || preview.improved();
+  $('sharper').hidden = !preview || preview.finished();
   $('full').hidden = !saved() || APP || first === 'splat';
   $('improve').hidden = !done || making || ($('sharper').hidden && $('full').hidden);
-  $('photos').textContent = `${photos.length} photos${!done ? ` · ${Math.round(100 * share)} % done` : saved() ? ' · saved' : ''}`;
+  sayPhotos();
   $('photos').classList.toggle('saved', done);
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('camera').classList.toggle('points', cameraOn);
   $('last').hidden = $('again').hidden = done || state !== 'lost';
   $('say').textContent = done ? (making ? '' : preview ? name() : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+}
+
+/** the line under the title, and small in it that the preview goes on getting sharper */
+function sayPhotos() {
+  const n = photos.length, on = done && preview && preview.improved() && !preview.finished() && `${Math.round(100 * preview.trained())} %`;
+  const text = !done && n < ENOUGH ? `${n} of at least ${ENOUGH} photos` : `${n} photos${saved() ? ' · saved' : ''}`, more = on ? ` · ${resting ? 'paused at' : 'getting sharper'} ${on}` : '';
+  if (text + more !== $('photos').textContent) $('photos').replaceChildren(text, Object.assign(document.createElement('span'), { textContent: more }));
 }
 
 /** all the photographs are in the store */
@@ -309,7 +318,7 @@ const NUMBERS = new URLSearchParams(location.search).has('numbers');   // ?numbe
 function numbers() {
   return `${cloud.count} points · ${keyframes} keyframes · ${lost} lost, ${found} found${gaps.length ? ` after ${gaps.map((s) => s.toFixed(1)).join(', ')} s` : ''}\n${ms.frame.length ? (1000 / at(ms.frame, 0.5)).toFixed(0) : 0} fps · skipped ${skipped.init} before the map, ${skipped.tracking} in it, ${skipped.lost} lost\n` +
     `ms (median/p95): camera ${pair(ms.pump)} · track ${pair(ms.track)} · on screen after ${pair(ms.late)} · to the worker ${pair(ms.there)} · back ${pair(ms.back)}\n` +
-    `adjust ${pair(ms.adjust)} · focal ${pair(ms.focal)} · points ${pair(ms.dense)} · search ${pair(ms.find)}${nearest ? `, best ${nearest.matched} matched, ${nearest.followed} followed, ${nearest.agreed} agreed` : ''}\nphotos ${photos.length}, ${soft} soft, ${(photos.reduce((s, p) => s + (p.blob ? p.blob.size : 0), 0) / 1e6).toFixed(0)} MB · grab ${pair(ms.grab)} · jpeg ${pair(ms.jpeg)}, landmarks ${pair(ms.seen)}, ${(encoding.ms / 1000).toFixed(0)} s in all with ${encoding.skipped} skipped · cover ${pair(ms.cover)} · focal length ${frame ? (frame.f / EDGE).toFixed(3) : '—'}`;
+    `adjust ${pair(ms.adjust)} · focal ${pair(ms.focal)} · points ${pair(ms.dense)} · search ${pair(ms.find)}${nearest ? `, best ${nearest.matched} matched, ${nearest.followed} followed, ${nearest.agreed} agreed` : ''}\nphotos ${photos.length}, ${(100 * share).toFixed(0)} % covered, ${soft} soft, ${(photos.reduce((s, p) => s + (p.blob ? p.blob.size : 0), 0) / 1e6).toFixed(0)} MB · grab ${pair(ms.grab)} · jpeg ${pair(ms.jpeg)}, landmarks ${pair(ms.seen)}, ${(encoding.ms / 1000).toFixed(0)} s in all with ${encoding.skipped} skipped · cover ${pair(ms.cover)} · focal length ${frame ? (frame.f / EDGE).toFixed(3) : '—'}`;
 }
 
 function paint(now) {
@@ -322,6 +331,11 @@ function paint(now) {
   if (preview) {   // drawn when the view moves; while it is trained it refreshes itself
     const at = JSON.stringify([p, innerWidth, innerHeight]);
     if (at !== preview.at) { preview.at = at; preview.look(p); }
+    // trained whenever the view stands still, also under a finger, and nothing is made of it
+    resting = !!flown || now - touched < 400 || !$('sharing').hidden || (!!packed && !packed.sog);
+    if (!making && !resting && !preview.improved()) preview.improve();
+    preview.hold(resting);
+    if (!making) sayPhotos();
   } else cloud.draw(p, frame, now);
 }
 
@@ -364,7 +378,8 @@ function clock(now) {
 
 function sharper() {
   const share = preview.trained();
-  $('step').textContent = `Getting sharper · ${Math.round(100 * share)} %`;
+  $('step').textContent = `${resting ? 'Paused while you turn it' : 'Getting sharper'} · ${Math.round(100 * share)} %`;
+  $('making').classList.toggle('rest', resting);
   $('bar').style.transform = `scaleX(${share})`;
 }
 
@@ -380,19 +395,16 @@ function fly() {
 /** nothing more is coming: the splat, or without one the points, to look at */
 function made() {
   making = false;
-  if (preview && !preview.improved()) $('sharper-time').textContent = inWords(SHARPER * (performance.now() - wait.seen) / 1000).replace(/^./, (c) => c.toUpperCase());
+  wait.more = SHARPER * (performance.now() - wait.seen) / 1000;
   if (preview) preview.at = null;   // drawn once more, now that it is done
-  if (path) fly();
+  if (path && !review) fly();   // turned by hand: not taken away from where somebody looks
   else look();
 }
 
-/** the preview trained on, seen from where the view is now */
-function improve() {
-  flown = 0;
-  making = true;
-  packed = null;
-  preview.improve();
-  look();
+function openBetter() {
+  $('sharper').disabled = !flown;
+  $('sharper-time').textContent = flown ? `Stops the flight for ${inWords(wait.more)}` : `Under way: ${Math.round(100 * (preview && preview.improved() ? preview.trained() : 0))} %. It goes on while the view stands still`;
+  $('better').showModal();
 }
 
 async function finish() {
@@ -434,7 +446,7 @@ async function finish() {
   try {   // the first splat, from the scan's own cameras and points
     preview = await startPreview($('first'), { photos: use.map((q) => ({ seen: q.seen, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
       onStep: (step, share) => progress(step, 0.1 + 0.9 * share),
-      onDone: made,
+      onDone: () => { if (making) made(); else { preview.at = null; look(); } },
       onLost: () => { preview = null; if (making) made(); else look(); },
     });
     localStorage.setItem('splat.pace', (performance.now() - wait.from) / 1000 / use.length ** GROWS);
@@ -578,6 +590,8 @@ function openShare() {
   $('sh-title').value = name();
   $('sh-err').textContent = '';
   $('sharing').hidden = false;
+  if (packed && !packed.finished && preview && preview.finished()) packed = null;   // it got sharper
+  if (preview) preview.hold(true);
   pack().then(() => { if (packed && packed.sog && !link && !linking) makeLink($('sh-go'), hasToken()); });
 }
 
@@ -585,11 +599,12 @@ function openShare() {
  *  take the GPU from a page that is behind one. */
 async function pack() {
   if (preview && !packed) {
+    const finished = preview.finished();
     const mine = packed = preview.file();
     sayShare();
     try {
       const file = await mine;
-      if (packed === mine) packed = file;
+      if (packed === mine) packed = { ...file, finished };
     } catch (e) {
       console.error('pack', e);
       if (packed === mine) { packed = null; $('sh-err').textContent = `Not ready: ${e.message}`; }
@@ -659,25 +674,25 @@ function dragging() {
   const held = new Map();
   let spread = 0;
   const cv = $('cloud');
-  cv.addEventListener('pointerdown', (e) => { held.set(e.pointerId, [e.clientX, e.clientY]); spread = 0; cv.setPointerCapture(e.pointerId); });
-  const up = (e) => { held.delete(e.pointerId); spread = 0; if (preview && !held.size) preview.hold(false); };
+  cv.addEventListener('pointerdown', (e) => { held.set(e.pointerId, { at: [e.clientX, e.clientY], from: [e.clientX, e.clientY] }); spread = 0; cv.setPointerCapture(e.pointerId); });
+  const up = (e) => { held.delete(e.pointerId); spread = 0; };
   cv.addEventListener('pointerup', up);
   cv.addEventListener('pointercancel', up);
   cv.addEventListener('pointermove', (e) => {
-    const was = held.get(e.pointerId);
-    if (!was || !turnable()) return;
-    if (preview) preview.hold(true);
-    held.set(e.pointerId, [e.clientX, e.clientY]);
+    const finger = held.get(e.pointerId);
+    if (!finger || !turnable()) return;
+    const { at: was, from } = finger, at = finger.at = [e.clientX, e.clientY];
+    if (Math.hypot(at[0] - from[0], at[1] - from[1]) > 4) { finger.from = at; touched = performance.now(); }   // a finger held still trembles
     if (held.size === 1) {
       review.yaw += (e.clientX - was[0]) * 0.006;
       review.pitch = Math.max(-1.4, Math.min(1.4, review.pitch - (e.clientY - was[1]) * 0.006));
     } else {
-      const [a, b] = [...held.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const [a, b] = [...held.values()].map((f) => f.at), d = Math.hypot(a[0] - b[0], a[1] - b[1]);
       if (spread) review.dist *= spread / d;
       spread = d;
     }
   });
-  cv.addEventListener('wheel', (e) => { if (turnable()) review.dist *= Math.exp(e.deltaY * 0.001); }, { passive: true });
+  cv.addEventListener('wheel', (e) => { if (turnable()) { review.dist *= Math.exp(e.deltaY * 0.001); touched = performance.now(); } }, { passive: true });
 }
 
 // ---- start ----
@@ -751,9 +766,9 @@ $('go').addEventListener('click', async () => {
 });
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('fly').addEventListener('click', () => (flown ? turnable() : fly()));
-$('improve').addEventListener('click', () => $('better').showModal());
+$('improve').addEventListener('click', openBetter);
 $('better').addEventListener('click', (e) => { if (e.target === $('better')) $('better').close(); });   // beside it
-$('sharper').addEventListener('click', improve);
+$('sharper').addEventListener('click', turnable);   // the view stands: it goes on
 $('more').addEventListener('click', scanMore);
 $('share').addEventListener('click', openShare);
 $('sh-close').addEventListener('click', () => { $('sharing').hidden = true; look(); });
