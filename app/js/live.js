@@ -50,7 +50,7 @@ const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, begun = false, done = false;   // begun: Start was pressed, until then the first view is lined up
 let making = false;               // the first splat is being made or improved
 let rested = false, going = false;   // after Done the tracker is ready to go on · it went on, and looks for the place
-const wait = { from: 0, share: 0, all: 0 };  // until there is something to see: since when · how far it is, 0..1 · seconds in all, 0 until that can be told
+const wait = { from: 0, share: 0, all: 0, seen: 0 };  // until there is something to see: since when · how far it is, 0..1 · seconds in all, 0 until that can be told · when there was
 let path = null, flown = 0;       // the camera on the walk's own path (flight.js) · when it last moved, 0: it stands
 let review = null;                // turned by hand: { R, pivot, up, yaw, pitch, dist }
 let preview = null;               // the first splat (preview.js), while it is up
@@ -259,25 +259,38 @@ function look() {
   $('cloud').style.opacity = done ? (preview ? 0 : making ? 0.35 : 1) : cameraOn || !begun ? 0 : 1;
   $('first').hidden = !preview;
   $('numbers').hidden = !$('first').hidden;
-  $('photos').hidden = !photos.length || done;
+  $('photos').hidden = !photos.length || making;
   $('making').hidden = !making;
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
   $('begin').hidden = begun;
   $('lens').hidden = begun || !wider;
   $('lens').textContent = wide ? 'Normal lens' : 'Wide lens';
   $('camera').hidden = $('stop').hidden = !begun || done;
-  $('fly').hidden = !done || making || !path || !!flown;
+  $('fly').hidden = !done || making || !path;
+  $('fly').textContent = flown ? 'Pause' : 'Fly';
+  $('fly').classList.toggle('on', !!flown);
   $('more').hidden = !done || making || !rested || !cloud.count;
-  $('improve').hidden = !preview || making || preview.improved();
-  $('share').hidden = !done || making || !kept || EMBED || APP;
+  $('share').hidden = !done || making || !saved() || EMBED || APP;
   const first = computer ? 'topc' : preview && !$('share').hidden ? 'share' : 'splat';   // what to press next
-  for (const id of ['topc', 'share', 'splat']) $(id).classList.toggle('btn-accent', id === first);
-  $('photos').textContent = `${photos.length} photos · ${Math.round(100 * share)} % done`;
+  $('share').classList.toggle('btn-accent', first === 'share');
+  $('topc').hidden = !done || !saved() || first !== 'topc';
+  $('splat').hidden = !done || making || !saved() || first !== 'splat';
+  $('after').hidden = !EMBED || $('splat').hidden;
+  $('sharper').hidden = !preview || preview.improved();
+  $('full').hidden = !saved() || APP || first === 'splat';
+  $('improve').hidden = !done || making || ($('sharper').hidden && $('full').hidden);
+  $('photos').textContent = `${photos.length} photos${!done ? ` · ${Math.round(100 * share)} % done` : saved() ? ' · saved' : ''}`;
+  $('photos').classList.toggle('saved', done);
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
   $('camera').classList.toggle('points', cameraOn);
   $('last').hidden = $('again').hidden = done || state !== 'lost';
-  $('say').textContent = done ? (making ? '' : preview ? 'Rough preview' : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
+  $('say').textContent = done ? (making ? '' : preview ? name() : 'Orange: not photographed from everywhere you walked') : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state !== 'init' ? state : everTracked ? 'again' : 'start'];
 }
+
+/** all the photographs are in the store */
+const saved = () => !!kept && kept.length >= photos.filter((p) => p.blob).length;
+
+const name = () => $('sh-title').value.trim() || `Scan, ${new Date(created || Date.now()).toLocaleDateString([], { day: 'numeric', month: 'long' })}`;
 
 function drawCorners(corners) {
   const cv = $('corners'), c = cv.getContext('2d');
@@ -334,6 +347,9 @@ function progress(step, share) {
 /** the last wait on this device, for one photograph: twice as many take 2.4 times as long */
 const GROWS = 1.25, known = () => Number(localStorage.getItem('splat.pace'));
 
+/** what "Sharper preview" takes, against the time from the first picture until the preview is done */
+const SHARPER = 3;
+
 /** 80 s are about 2 minutes, not one */
 function inWords(s) {
   const minutes = Math.round(s / 60 + 0.25);
@@ -364,6 +380,7 @@ function fly() {
 /** nothing more is coming: the splat, or without one the points, to look at */
 function made() {
   making = false;
+  if (preview && !preview.improved()) $('sharper-time').textContent = inWords(SHARPER * (performance.now() - wait.seen) / 1000).replace(/^./, (c) => c.toUpperCase());
   if (preview) preview.at = null;   // drawn once more, now that it is done
   if (path) fly();
   else look();
@@ -421,6 +438,7 @@ async function finish() {
       onLost: () => { preview = null; if (making) made(); else look(); },
     });
     localStorage.setItem('splat.pace', (performance.now() - wait.from) / 1000 / use.length ** GROWS);
+    wait.seen = performance.now();
     toStart(preview.cams);
     look();
   } catch (e) {   // no WebGPU, no memory: the points stay
@@ -450,7 +468,6 @@ async function scanMore() {
   done = rested = making = false;
   going = true;
   dropPictures();
-  for (const id of ['splat', 'topc', 'after']) $(id).hidden = true;
   cloud.poses = walked;
   state = 'lost';
   showView();
@@ -479,9 +496,6 @@ function around({ R, t }) {
 
 /** the photographs into the app's store, where app.js (?capture=1) and its start page have them from */
 async function keepPhotos() {
-  const go = $('splat');
-  go.hidden = false; go.disabled = true;
-  go.textContent = `Saving ${photos.length} photos …`;
   // what the scan knows goes along: the focal length, as the 35 mm-equivalent a photograph's
   // EXIF would give, and where each was taken. The solve starts from both.
   const { w, h, f } = frame, exif = { f35: f * 43.27 / Math.hypot(w, h) };
@@ -493,23 +507,16 @@ async function keepPhotos() {
     kept = files;
     $('sh-photos').textContent = 'Share the photos';
     shareButton($('sh-photos'), rec, (e) => { $('sh-err').textContent = `Not packed: ${e.message}`; });
-    go.textContent = 'Train full quality';
-    go.disabled = false;
-    $('after').innerHTML = `✓ ${files.length} photos saved on this device.<span> Train them now${EMBED ? ': a few minutes, then it is in your Space' : ', or later from the start page'}.</span>`;
-    $('after').hidden = APP;
-    if (computer) offerComputer();
+    look();
     return true;
   } catch (e) {
     console.error('save', e);
-    go.hidden = true;
     $('err2').textContent = `This browser does not keep the photos: ${e && e.message}`;
     return false;
   }
 }
 
 // ---- the computer whose QR code brought the phone here ----
-
-const TO_COMPUTER = APP ? 'Send to the computer' : 'Train on the computer';
 
 async function connect(secret) {
   try {
@@ -518,19 +525,12 @@ async function connect(secret) {
     computer = send;
     $('where').textContent = APP ? 'The photos go to your computer, encrypted: it is connected, and makes the splat.'
       : 'The photos stay on this phone, or go to your computer, which is connected: encrypted, through our server, which cannot read them and keeps nothing.';
-    if (kept) offerComputer();
+    $('topc').textContent = APP ? 'Send to the computer' : 'Train on the computer';
+    if (kept) look();
     else offerLast(await loadLastCapture());
   } catch (e) {
     $('where').textContent = `The photos stay on this phone. Your computer is not connected (${e.message}): to train there, scan a new code on it.`;
   }
-}
-
-function offerComputer() {
-  $('splat').textContent = 'Train here';
-  $('splat').hidden = APP;
-  $('topc').textContent = TO_COMPUTER;
-  $('topc').hidden = false;
-  look();
 }
 
 /** before a new scan: the one this phone still has can go to the computer instead */
@@ -566,17 +566,16 @@ async function toComputer(kept, go, err) {
 }
 
 async function sendKept() {
-  $('splat').disabled = $('more').disabled = true;
+  $('full').disabled = $('more').disabled = true;
   if (await toComputer(kept, $('topc'), $('err2'))) rested = false;   // it makes the splat of these, more would not get there
-  else $('splat').hidden = false;
-  $('splat').disabled = $('more').disabled = false;
+  $('full').disabled = $('more').disabled = false;
   look();
 }
 
 // ---- a link to the preview: a shared scene like any other (share.js), seen without an account ----
 
 function openShare() {
-  $('sh-title').value = $('sh-title').value || `Scan, ${new Date(created).toLocaleDateString([], { day: 'numeric', month: 'long' })}`;
+  $('sh-title').value = name();
   $('sh-err').textContent = '';
   $('sharing').hidden = false;
   pack().then(() => { if (packed && packed.sog && !link && !linking) makeLink($('sh-go'), hasToken()); });
@@ -606,7 +605,7 @@ function sayShare() {
   $('sh-done').hidden = !link;
   $('sh-send').hidden = !navigator.share;
   go.disabled = !ready;
-  const renamed = !!link && link.title !== $('sh-title').value.trim();
+  const renamed = !!link && link.title !== name();
   go.hidden = !!link && link.of === packed && !renamed;
   go.textContent = !ready ? 'One moment …' : !link ? 'Get the link' : !mine || link.shut ? 'Get a new link' : renamed ? 'Change the name' : 'Show this one under the link';
   keep.hidden = !ready || !!mine || (hasToken() && !link);
@@ -617,7 +616,7 @@ function sayShare() {
 
 /** `go`: the button that was pressed · inAccount: the preview goes into an Arrival.Space account, which may take a login */
 async function makeLink(go, inAccount) {
-  const of = packed, scan = created, was = link, title = $('sh-title').value.trim() || 'Scan', recon = { ...of.recon, name: title };
+  const of = packed, scan = created, was = link, title = name(), recon = { ...of.recon, name: title };
   // the window has to open within the press
   const popup = !inAccount || hasToken() ? null : window.open('', 'arrival-oauth', 'width=480,height=720');
   if (inAccount && !hasToken() && !popup) { $('sh-err').textContent = 'The login window was blocked. Allow pop-ups for this page and press again.'; return; }
@@ -751,11 +750,13 @@ $('go').addEventListener('click', async () => {
   }
 });
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
-$('fly').addEventListener('click', fly);
-$('improve').addEventListener('click', improve);
+$('fly').addEventListener('click', () => (flown ? turnable() : fly()));
+$('improve').addEventListener('click', () => $('better').showModal());
+$('better').addEventListener('click', (e) => { if (e.target === $('better')) $('better').close(); });   // beside it
+$('sharper').addEventListener('click', improve);
 $('more').addEventListener('click', scanMore);
 $('share').addEventListener('click', openShare);
-$('sh-close').addEventListener('click', () => { $('sharing').hidden = true; });
+$('sh-close').addEventListener('click', () => { $('sharing').hidden = true; look(); });
 $('sh-go').addEventListener('click', () => makeLink($('sh-go'), hasToken()));
 $('sh-keep').addEventListener('click', () => makeLink($('sh-keep'), true));
 onLogin(() => { $('sh-err').textContent = ''; sayShare(); });
@@ -771,7 +772,7 @@ $('stop').addEventListener('click', () => {
   $('err2').textContent = 'Not enough photos yet. Keep moving, slowly and sideways.';
   setTimeout(() => { $('err2').textContent = ''; }, 5000);
 });
-$('splat').addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
+for (const id of ['splat', 'full']) $(id).addEventListener('click', () => { if (preview) preview.stop(); location.href = EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
 $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
   try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }
@@ -783,7 +784,7 @@ async function leave() {
 }
 $('leave').addEventListener('click', () => {
   if (!photos.length) { leave(); return; }
-  const all = kept && kept.length >= photos.filter((p) => p.blob).length;
+  const all = saved();
   $('ask-title').textContent = all ? 'Leave the preview?' : 'Leave the scan?';
   $('lost').textContent = !kept ? 'The scan and its photos are lost.' : all ? `Your scan is saved: ${kept.length} photos, on the start page under This device. Only this preview goes.`
     : `The ${photos.length - kept.length} photos since the preview are lost. The other ${kept.length} stay saved on this device.`;
