@@ -809,7 +809,7 @@ $('share').addEventListener('click', openShare);
 $('sh-close').addEventListener('click', () => { $('sharing').hidden = true; look(); });
 $('sh-go').addEventListener('click', () => makeLink($('sh-go'), hasToken()));
 $('sh-keep').addEventListener('click', () => makeLink($('sh-keep'), true));
-onLogin(() => { $('sh-err').textContent = ''; sayShare(); });
+onLogin((e) => { $('sh-err').textContent = e ? `Login failed: ${e.message}` : ''; sayShare(); });
 $('sh-copy').addEventListener('click', copyLink);
 $('sh-qr').addEventListener('click', () => { $('sh-code').hidden = !$('sh-code').hidden; });
 $('sh-title').addEventListener('input', sayShare);

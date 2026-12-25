@@ -20,25 +20,17 @@ const LS_TOKEN = `arrival_token:${API_BASE}`;
 const LS_GUEST = `arrival_guest:${API_BASE}`;
 const LS_LOGIN = 'arrival_login';   // the login under way: { base, state, verifier, client }
 
-/** The login window comes back to THIS page with ?code=. Call first thing at boot: true when
- *  that is what this page is for. It finishes the login itself and leaves the key where the
- *  page that asked for it looks: on a phone that page may be gone by now, or the window may
- *  no longer know it (window.opener). On arrival.space it is a frame in login.html. */
-export function handleOAuthCallback() {
-  const q = new URLSearchParams(location.search), asked = JSON.parse(localStorage.getItem(LS_LOGIN));
-  if (!q.has('code')) return false;
-  if (window.parent !== window) {
-    const tell = (failed) => window.parent.postMessage({ failed }, '*');
-    if (asked && q.get('state') === asked.state) redeem(asked, q.get('code')).then(() => tell(), (e) => tell(e.message));
-    else tell('it was not asked for in this browser');
-    return true;
-  }
-  if (!asked || q.get('state') !== asked.state) return false;
-  document.body.innerHTML = '<p style="font: 14px system-ui; color: #cfd8dc; padding: 40px">Logging in …</p>';
-  redeem(asked, q.get('code')).then(() => {
-    window.close();
-    setTimeout(() => location.replace(appPage()), 500);   // it stays open: the start page, logged in
-  }, (e) => { document.body.firstChild.textContent = `Login failed: ${e.message}. Close this window and try again.`; });
+/** The login window comes back to login.html, which leaves the code it got in a cookie. The page
+ *  that asked redeems it, or on a phone, where that page may be gone by then, the next one:
+ *  true when it did. */
+async function finishLogin() {
+  const asked = JSON.parse(localStorage.getItem(LS_LOGIN));
+  const back = asked && document.cookie.match(/(?:^|; )arrival_login=([^;]*)/);
+  const q = back && new URLSearchParams(decodeURIComponent(back[1]));
+  if (!q || q.get('state') !== asked.state) return false;
+  document.cookie = `arrival_login=; path=/; max-age=0${/(^|\.)arrival\.space$/.test(location.hostname) ? '; domain=arrival.space' : ''}`;
+  if (!q.has('code')) throw new Error(q.get('error_description') || q.get('error') || 'the login was refused');
+  await redeem(asked, q.get('code'));
   return true;
 }
 
@@ -74,8 +66,9 @@ function randomString(n) {
  *  Always index.html: the bare /splat-js address loses its query on the way through the CDN. */
 export const appPage = () => new URL('index.html', document.baseURI).href;
 
-/** Where the login window comes back to: on arrival.space a page of another host (login.html says why). */
-const loginPage = () => (location.origin === 'https://arrival.space' ? 'https://ugc.arrival.space/splatjs/login.html' : appPage());
+/** Where the login window comes back to. From arrival.space it is on another host: an iPhone with
+ *  the Arrival.Space app opens addresses of arrival.space in the app, and the login ended there. */
+const loginPage = () => (location.origin === 'https://arrival.space' ? 'https://ugc.arrival.space/splatjs/login.html' : new URL('../login.html', import.meta.url).href);
 
 /** The link to a shared splat. */
 export const shareLink = (spaceId) => `${appPage()}?space=${spaceId}`;
@@ -200,10 +193,12 @@ async function signInRoundTrip(onStatus, popup) {
   popup.location.href = auth.href;
   onStatus('Sign in to Arrival.Space in the popup …');
 
-  for (const until = Date.now() + 5 * 60_000; !hasToken();) {   // handleOAuthCallback, in that window
-    if (popup.closed) throw new Error('sign-in window was closed');
+  for (let shut = false, until = Date.now() + 5 * 60_000; !hasToken();) {
+    if (shut) throw new Error('sign-in window was closed');
     if (Date.now() > until) throw new Error('sign-in timed out');
-    await new Promise((r) => setTimeout(r, 400));
+    shut = popup.closed;   // it closes itself when it is done: look once more
+    await new Promise((r) => setTimeout(r, shut ? 1000 : 400));
+    await finishLogin();
   }
   return storedToken();
 }
@@ -224,8 +219,14 @@ export async function asGuest(work) {
   }
 }
 
-/** `changed` is called when another tab logs in or out */
-export const onLogin = (changed) => addEventListener('storage', (e) => { if (e.key === LS_TOKEN) { mePromise = null; changed(); } });
+/** `changed` is called when another tab logs in or out, and when a login comes back that nothing
+ *  here waits for any more (this page was loaded anew, or lost sight of the window); with the
+ *  error if that fails */
+export function onLogin(changed) {
+  const tell = (e) => { mePromise = null; changed(e); };
+  addEventListener('storage', (e) => { if (e.key === LS_TOKEN) tell(); });
+  setInterval(() => { if (!pendingSignIn) finishLogin().then((did) => did && tell(), tell); }, 1000);
+}
 
 async function getToken(onStatus, popup) {
   return localStorage.getItem(LS_TOKEN) || signIn(onStatus, popup);

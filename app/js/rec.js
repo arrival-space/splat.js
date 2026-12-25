@@ -12,7 +12,7 @@
 // against; the numbers decide whether the first-person view is affordable.
 
 import { lockExposure } from './camera.js';
-import { handleOAuthCallback, hasToken, getToken, uploadFile, forgetRevokedToken } from './arrival.js';
+import { hasToken, getToken, uploadFile, forgetRevokedToken } from './arrival.js';
 
 const PUMP_EDGE = 480;        // the tracker's frame, long edge
 const KEY_BENCH_COUNT = 4;    // keyframe benches per session, a few seconds apart
@@ -421,4 +421,4 @@ function boot() {
   $('again').addEventListener('click', () => { $('done').hidden = true; $('time').textContent = '0:00'; });
 }
 
-if (!handleOAuthCallback()) boot();
+boot();

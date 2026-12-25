@@ -5,20 +5,14 @@
 <meta name="robots" content="noindex">
 <title>Splat.js</title>
 <style>body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #070909; color: #e6eceb; font: 17px/1.5 system-ui, sans-serif; } p { padding: 32px; max-width: 26em; text-align: center; }</style>
-<p id="say">Logging in …</p>
+<p id="say">Almost done. Close this window to go back to Splat.js.</p>
 <script>
-// Where the login of arrival.space/splat-js comes back to; served from ugc.arrival.space/splatjs.
-// An iPhone with the Arrival.Space app opens addresses of arrival.space in the app, and the
-// login would end there. So the app's page is opened inside this one, where it finishes the
-// login (handleOAuthCallback in js/arrival.js) and leaves the key for the page that asked.
-const app = document.createElement('iframe');
-app.hidden = true;
-app.src = 'https://arrival.space/splat-js/index.html' + location.search;
-addEventListener('message', (e) => {
-  if (e.source !== app.contentWindow) return;
-  document.getElementById('say').textContent = e.data.failed ? `Login failed: ${e.data.failed}. Close this window and try again.`
-    : 'You are logged in. Close this window to go back to Splat.js.';
-  if (!e.data.failed) window.close();
-});
-document.body.append(app);
+// Where the login window comes back to; for arrival.space/splat-js it is served from
+// ugc.arrival.space/splatjs. Safari shares no storage between the two hosts, also not with a
+// frame, so the code goes back in a cookie: finishLogin in js/arrival.js redeems it. Nobody
+// else can, only the page that asked has the other half (PKCE).
+document.cookie = `arrival_login=${encodeURIComponent(location.search)}; path=/; max-age=300; samesite=lax`
+  + (location.protocol === 'https:' ? '; secure' : '') + (/(^|\.)arrival\.space$/.test(location.hostname) ? '; domain=arrival.space' : '');
+if (document.cookie.includes('arrival_login=')) window.close();
+else document.getElementById('say').textContent = 'Login failed: this browser keeps no cookies for arrival.space. Allow them and try again.';
 </script>

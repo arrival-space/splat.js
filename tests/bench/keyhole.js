@@ -17,8 +17,6 @@
 import { createSession } from '/src/index.js';
 import { decodeFrames } from '/src/io/frames.js';
 import { parsePlyGaussians, parseState } from '/app/js/session_io.js';
-import { handleOAuthCallback } from '/app/js/arrival.js';
-if (handleOAuthCallback()) throw new Error('oauth popup: done');   // the sign-in popup lands on this page with ?code=
 const Q = new URLSearchParams(location.search);
 const DIR = Q.get('dir') || 'keyhole';
 const TAG = Q.get('tag') || 'run';
