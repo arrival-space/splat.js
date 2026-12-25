@@ -739,6 +739,8 @@ const makeRenderSrcRaw = (E = DEFAULT_E_CUT, A = DEFAULT_A_MIN, tileGrad = false
   // randBg: mask-empty pixels take the step's (random) background colour as
   // their photometric target — original-3DGS random_background. See the loss.
   randBg = !!feat.randBg,
+  // tileSsim: weight of a structural (SSIM) loss worked out inside the tile, see the loss
+  tileSsim = (tileGrad && mode === 0 && feat.tileSsim) || 0,
   emptyAware = cov || randBg,
   NS = useStats ? 13 : 10) =>
   (subgroups ? 'enable subgroups;\n' : '') + CAM_STRUCT + cutConsts(E, A, 1.0, D) + /* wgsl */ `
@@ -772,6 +774,10 @@ ${K > 1 ? 'var<private> sgBase: u32; // batched flush: the current splat’s NS*
 ` + (mode === 0 ? /* wgsl */ `
 var<workgroup> wgErr: atomic<u32>;   // robust-loss tile vote: residual sum (x4096)
 var<workgroup> wgValid: atomic<u32>; // and its valid-pixel count
+` : '') + (tileSsim ? /* wgsl */ `
+var<workgroup> tsX: array<vec4f, 256>;   // the tile as rendered, w = 1 where there is a target
+var<workgroup> tsY: array<vec4f, 256>;   // and as photographed
+var<workgroup> tsW: array<vec3f, 75>;    // per window: what a pixel's gradient takes of its target, of itself, and besides
 ` : '') + (subgroups ? /* wgsl */ `
 // LichtFeld-style warp aggregation (their #1675: 13.6 -> 1.1 ms on the
 // analogous kernel): every thread in the lockstep walk adds to the SAME
@@ -1013,6 +1019,48 @@ ${camGrad ? `      let ci8 = u32(cam.misc2.y) * 8u;
       gC = vec3f(0.0);
       perr = 0.0;
     }
+  }
+` : '') + (tileSsim ? /* wgsl */ `
+  // 1 - SSIM over 8x8 windows every 4 pixels, those at the tile's edge cut by it, so every pixel
+  // is in four. Unlike opts.ssimWeight (11x11 Gaussian windows across the image) it needs no
+  // further passes and no second rasterization, only two barriers.
+  let lx = g.x & 15u; let ly = g.y & 15u;
+  {
+    var x = vec4f(0.0); var y = vec4f(0.0);
+    if (lossOk) {
+      x = vec4f(cam.proj.w * C + vec3f(cam.misc2.w), 1.0);
+      y = vec4f(unpack4x8unorm(tgtImg[off + pi]).rgb, 1.0);
+    }
+    tsX[ly * 16u + lx] = x; tsY[ly * 16u + lx] = y;
+  }
+  workgroupBarrier();
+  if (li < 25u) {
+    let wx = i32(li % 5u) * 4 - 4; let wy = i32(li / 5u) * 4 - 4;
+    var n = 0.0; var mx = vec3f(0.0); var my = vec3f(0.0); var xx = vec3f(0.0); var yy = vec3f(0.0); var xy = vec3f(0.0);
+    for (var v = max(wy, 0); v < min(wy + 8, 16); v++) { for (var u = max(wx, 0); u < min(wx + 8, 16); u++) {
+      let x = tsX[v * 16 + u]; let y = tsY[v * 16 + u].rgb;
+      n += x.w; mx += x.rgb; my += y; xx += x.rgb * x.rgb; yy += y * y; xy += x.rgb * y;
+    } }
+    let k = 1.0 / max(n, 1.0);
+    mx *= k; my *= k;
+    let a1 = 2.0 * mx * my + 1e-4; let a2 = 2.0 * (xy * k - mx * my) + 9e-4;
+    let b1 = mx * mx + my * my + 1e-4; let b2 = max(xx * k - mx * mx, vec3f(0.0)) + max(yy * k - my * my, vec3f(0.0)) + 9e-4;
+    let s = a1 * a2 / (b1 * b2);
+    // windows weigh as many pixels as they have, a quarter for each of the four a pixel is in
+    tsW[li * 3u] = 0.5 * a1 / (b1 * b2);
+    tsW[li * 3u + 1u] = -0.5 * s / b2;
+    tsW[li * 3u + 2u] = 0.5 * (my * (a2 - a1) / (b1 * b2) - s * mx * (1.0 / b1 - 1.0 / b2));
+  }
+  workgroupBarrier();
+  if (lossOk) {
+    let x = tsX[ly * 16u + lx].rgb; let y = tsY[ly * 16u + lx].rgb;
+    let wi = (ly / 4u) * 5u + lx / 4u;
+    var gs = vec3f(0.0);
+    for (var q = 0u; q < 4u; q++) {
+      let w = (wi + (q & 1u) + (q >> 1u) * 5u) * 3u;
+      gs += tsW[w] * y + tsW[w + 1u] * x + tsW[w + 2u];
+    }
+    gC = ${(1 - tileSsim).toFixed(3)} * gC - ${tileSsim.toFixed(3)} * cam.proj.w * gs;
   }
 ` : '') + (mode === 1 ? /* wgsl */ `
 }

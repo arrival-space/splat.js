@@ -13,8 +13,9 @@ import { plyToSog } from './sog.js';
 import { recall } from './seen.js';
 
 const POINTS = 15000;   // of the scan's and the solve's, three splats each: more cost time and add little
-const HALF_UNTIL = 600;   // steps on pictures of half the size, which are quicker, before the full ones
-const FIRST = 1400;   // steps before it stops: from 1500 on splats are moved and added, and need steps to settle
+const STAGES = [[2, 300], [1, 900], [0, Infinity]];   // pictures halved so many times, until this step: small ones are quicker
+const SIZES = STAGES.length;
+const FIRST = 1200;   // steps before it stops: from 1500 on splats are moved and added, and need steps to settle
 
 // The trainer's buffers for the view are made once, for the whole screen either way up:
 // a canvas with more pixels than that hangs the GPU, and the page grows when a phone is
@@ -32,17 +33,26 @@ export function fit(canvas) {
  *  Resolves when there is something to see; onStep(what, share of that time gone by) until
  *  then, onDone after either half. */
 export async function startPreview(canvas, { photos, points, frame }, { iters = 3000, onStep = () => {}, onDone = () => {}, onLost = () => {} } = {}) {
+  const DECAY = 0.75 * iters;   // the positions' rate falls over both halves
   const session = createSession({
     maxIters: FIRST, holdout: -1, refineEvery: 500, initTarget: 2 * POINTS, lowMem: true,
     gpuChunkMs: 100, fenceRing: 2, viewEvery: 1000,   // the page stays quick, the view may turn
     maxViewW: screenW + 32, maxViewH: screenH + 32,   // and a tile or two, for another shape of the same size
-    trainer: { maxIters: iters, shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.05, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25, posLrScale: 2, sizeLrScale: 4, turnLrScale: 5 },
+    // measured 2026-12-25 on three walks, on photographs left out: the structural loss inside the
+    // tile +0.3 dB and by far the sharpest, a cool-down before it stops +0.35, every photograph
+    // once before any comes again +0.15, no pull on the opacity +0.15 and 8 % quicker
+    trainer: {
+      maxIters: FIRST, lrFinalFrom: 0.85, lrDecayFrac: DECAY / FIRST, epochs: true, tileSsim: 0.15, opacityReg: 0,
+      shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.15, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25, posLrScale: 2, sizeLrScale: 4, turnLrScale: 5,
+    },
   });
   session.on('log', (m) => console.log('[preview]', m));
   session.on('stage', ({ stage, done, total }) => {
     // the shares as measured: 25 to 93 photographs, two scans, two GPUs
-    if (stage === 'matching') onStep('Comparing the photos', 0.1 + 0.2 * done / total);
-    if (stage === 'register') onStep('Placing the photos', 0.57);
+    if (stage === 'matching') onStep('Comparing the photos', 0.1 + 0.15 * done / total);
+    if (stage === 'register') onStep('Placing the photos', 0.3);
+    if (stage === 'ba') onStep('Placing the photos', 0.6);
+    if (stage === 'seed') onStep('Placing the photos', 0.9);
   });
   session.on('event', (e) => { if (e.kind === 'train-complete') onDone(); if (e.kind === 'device-lost') onLost(); });
   let cams, f;
@@ -52,7 +62,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     const s = frames[0].fw / frame.w;
     try {
       for (const im of frames) im.pose = of(im);
-      recon = await session.solve({ ...solveTierOpts('quick'), workers: 4, uiYield: true, focalPx: frame.f * s, pairRelax: false, _feats: known.map((k) => k.feats) });
+      recon = await session.solve({ ...solveTierOpts('quick'), workers: 4, uiYield: true, focalPx: frame.f * s, pairRelax: false, interimBAMaxPoints: 20 * photos.length, _feats: known.map((k) => k.feats) });
       if (recon.cams.length < 0.8 * frames.length) throw new Error(`${recon.cams.length} of ${frames.length} photos placed`);
       const solved = recon.cams.map((c) => ({ from: of(frames[c.imgIdx]), to: c }));
       recon.points = thin([...along(thin(points), solved), ...recon.points]);
@@ -67,12 +77,12 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     }
     f = recon.cams[0].f / s;
     cams = [...recon.cams].sort((a, b) => order(frames[a.imgIdx]) - order(frames[b.imgIdx])).map(({ R, t }) => ({ R, t }));
-    // each photograph twice: half the size at the even places, full size at the odd ones
-    frames.push(...frames.splice(0).flatMap((im) => [half(im), im]));
-    recon.cams = recon.cams.flatMap((c) => [{ ...c, imgIdx: 2 * c.imgIdx }, { ...c, imgIdx: 2 * c.imgIdx + 1 }]);
+    // each photograph in every size, one after the other, the full one last
+    frames.push(...frames.splice(0).flatMap((im) => { const small = half(im); return [half(small), small, im]; }));
+    recon.cams = recon.cams.flatMap((c) => STAGES.map((_, k) => ({ ...c, imgIdx: SIZES * c.imgIdx + k })));
     await session.seed();
     const { trainer } = session, { excluded: blurred } = trainer;
-    trainer.excluded = { has: (i) => blurred.has(i) || (i % 2 === 1) === (trainer.iter < HALF_UNTIL) };
+    trainer.excluded = { has: (i) => blurred.has(i) || i % SIZES !== STAGES.findIndex(([, until]) => trainer.iter < until) };
   } catch (e) { session.dispose(); throw e; }
   session.view.attach(canvas);
   session.start();
@@ -110,14 +120,14 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     /** how much of the half under way is done, 0..1 */
     trained: () => Math.min(1, improved ? (session.trainer.iter - FIRST) / (iters - FIRST) : session.trainer.iter / FIRST),
     /** the other half */
-    improve() { improved = true; session.continueFor(iters - FIRST); },
+    improve() { improved = true; session.trainer.opts.lrDecayFrac = DECAY / iters; session.continueFor(iters - FIRST); },
     improved: () => improved,
     /** as it is now, for a link to it (share.js): the splat, its cameras and a picture of it */
     async file() {
       const picture = await snapshot(), { recon, frames, trainer } = session;
       const sog = await plyToSog(new Uint8Array(await (await session.exportPlyBlob()).arrayBuffer()));
-      // each photograph is in there twice
-      const full = frames.filter((_, i) => i % 2), once = recon.cams.filter((c) => c.imgIdx % 2).map((c) => ({ ...c, imgIdx: c.imgIdx >> 1 }));
+      // each photograph once, in its full size
+      const is = (i) => i % SIZES === SIZES - 1, full = frames.filter((_, i) => is(i)), once = recon.cams.filter((c) => is(c.imgIdx)).map((c) => ({ ...c, imgIdx: Math.floor(c.imgIdx / SIZES) }));
       const facade = { opts: session.opts, model: session.model, lossHistory: session.lossHistory, trainer, frames: full, recon: { ...recon, cams: once.sort((a, b) => order(full[a.imgIdx]) - order(full[b.imgIdx])) } };
       return { sog, thumbBlob: picture, recon: buildReconJson({ session: facade, loadedFiles: full }), stats: { splats: trainer.n, iter: trainer.iter, psnrTrain: null, psnrTest: null } };
     },

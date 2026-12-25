@@ -125,7 +125,7 @@ export class GSTrainer {
     // set asks for it, and compiled out of the kernel entirely when 0.
     this.renderFeat = { camGrad: this.camGrads, stats: this.useStats, robust: !!this.opts.robustLoss,
       covW: this.opts.covW ?? 0, covSubjW: this.opts.covSubjW ?? 0,
-      randBg: !!this.opts.randomBg };
+      randBg: !!this.opts.randomBg, tileSsim: this.opts.tileSsim ?? 0 };
     this.pipeRender = d.createComputePipeline({
       label: 'render', layout: 'auto',
       compute: { module: mk(makeRenderSrc(this.opts.eCut, this.opts.aMin, this.tileGrad, this.subgroupAgg, 0, 0.2, 2, this.dilate, this.opts.gradSpread ?? 1, this.opts.gradBatch ?? 16, this.opts.gradZeroSkip ?? false, this.opts.projVec ?? false, this.renderFeat), 'render'), entryPoint: 'main', constants: { FIXED: this.gradFixed } },
@@ -1051,6 +1051,13 @@ export class GSTrainer {
    *  ones, and with its picture here */
   _pickCam() {
     const { slots, camMeta } = this, n = slots ? slots.length : camMeta.length;
+    if (this.opts.epochs && !slots) {   // each once before any comes again: short runs gain (parked-ideas.md for long ones)
+      for (let left = this._bag ||= [], tries = 0; tries < 2 * n; tries++) {
+        if (!left.length) for (let i = 0; i < n; i++) { const j = (this.rand() * (i + 1)) | 0; left[i] = left[j]; left[j] = i; }
+        const ci = left.pop();
+        if (ci !== this.holdout && !(this.excluded && this.excluded.has(ci))) return ci;
+      }
+    }
     let k = (this.rand() * n) | 0;
     for (let tries = 0; tries < (slots ? n : 16); tries++) {
       const ci = slots ? slots[k] : k;
