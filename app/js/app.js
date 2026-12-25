@@ -883,7 +883,7 @@ function captureTile(rec, run = null, sh = null) {
     <span class="galname">${run ? esc(run.name) : `${rec.scan ? 'Scan · ' : ''}${rec.files.length} photos`}</span>
     <span class="galmeta">${run ? `${rec.files.length} photos · ` : ''}${capWhen ? `${capWhen} · ` : ''}${run ? 'preview' : 'saved'}</span>`;
   if (run && run.spaceId) b.dataset.spaceId = run.spaceId;
-  const img = Object.assign(new Image(), { src: URL.createObjectURL((run && run.thumb) || rec.files[0].blob), alt: '' });
+  const img = Object.assign(new Image(), { src: URL.createObjectURL(rec.files[0].blob), alt: '' });
   b.prepend(img);
   tileMenu(b.querySelector('.run-menu'), [
     run && { label: 'View', act: () => openRun(run) },
@@ -4281,7 +4281,6 @@ async function photoThumb() {
  *  first registered camera's pose. */
 async function renderShareThumb() {
   try {
-    const ses = S.session;
     // the hero is the first registered camera's own view — the shot the
     // creator opened the capture with
     const c = S.scene.cams.find((k) => k.R) || null;
@@ -4292,17 +4291,8 @@ async function renderShareThumb() {
     const ar = (c.w && c.h) ? c.w / c.h : 1.6;
     const W = ar >= 1 ? 640 : Math.max(240, Math.round(400 * ar));
     const H = Math.round(W / ar);
-    const cv = document.createElement('canvas');
-    cv.width = W; cv.height = H;
-    ses.view.attach(cv);
-    ses.view.setCamera({ R: c.R, t: c.t, f: c.f * (W / c.w), cx: W / 2, cy: H / 2, w: W, h: H });
-    ses.view.renderNow();
-    await ses.trainer.device.queue.onSubmittedWorkDone();
-    const out = document.createElement('canvas');
-    out.width = W; out.height = H;
-    out.getContext('2d').drawImage(cv, 0, 0);
-    if (gpuCanvas) { ses.view.attach(gpuCanvas); S._viewKey = ''; }
-    return await new Promise((res) => out.toBlob(res, 'image/webp', 0.85));
+    const cv = await S.session.view.snapshot({ R: c.R, t: c.t, f: c.f * (W / c.w), cx: W / 2, cy: H / 2, w: W, h: H });
+    return await new Promise((res) => cv.toBlob(res, 'image/webp', 0.85));
   } catch (e) {
     console.error(e);
     return null;
@@ -4876,9 +4866,7 @@ function trainFromShare() {
   flash('Photographs loaded — press Start training.', 6000);
 }
 
-/** The error map needs pixels of the render. The live WebGPU canvas can read
- *  back blank after presentation, so render the frame's exact camera into a
- *  scratch canvas and snapshot it right behind the fence — at training
+/** The error map needs pixels of the render: the frame's exact camera, at training
  *  resolution, which also makes the comparison resolution-fair. */
 async function ensureErrRender(key) {
   if ((S._errRender && S._errRender.key === key) || S._errRenderBusy) return;
@@ -4888,28 +4876,12 @@ async function ensureErrRender(key) {
   S._errRenderBusy = true;
   const gen = S.gen;
   try {
-    const ses = S.session;
-    const meta = ses.trainer.camMeta[cam.ci];
-    const cv = (S._errScratch ??= document.createElement('canvas'));
-    cv.width = meta.w; cv.height = meta.h;
-    ses.view.attach(cv);
-    ses.view.lookThrough(cam.ci);
-    ses.view.renderNow();
-    await ses.trainer.device.queue.onSubmittedWorkDone();
-    if (S.gen !== gen) return;
-    const snap = (S._errSnap ??= document.createElement('canvas'));
-    snap.width = meta.w; snap.height = meta.h;
-    snap.getContext('2d').drawImage(cv, 0, 0);
-    S._errRender = { key, canvas: snap };
+    const canvas = await S.session.view.snapshot(S.session.trainer.camMeta[cam.ci]);
+    if (S.gen === gen) S._errRender = { key, canvas };
   } catch (e) {
     console.error(e);
   } finally {
     S._errRenderBusy = false;
-    // hand the view back to the stage and force a fresh pose render
-    if (S.gen === gen && gpuCanvas && S.session) {
-      S.session.view.attach(gpuCanvas);
-      S._viewKey = '';
-    }
   }
 }
 

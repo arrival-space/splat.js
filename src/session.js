@@ -14,6 +14,7 @@
 //   s.view.attach(canvas);      // render target
 //   s.view.lookThrough(i);      // camera = training frame i
 //   s.view.setCamera(pose);     // free camera
+//   await s.view.snapshot(pose); // what it sees, as a 2D canvas
 //   await s.exportPlyBlob();    // standard 3DGS .ply (opacity comp baked)
 //
 // All numeric policy that used to live in the demo page is here: iteration
@@ -1154,6 +1155,31 @@ class SessionView {
     // any render satisfies the auto-refresh — a host that renders on its own
     // cadence keeps pushing this back and the tick below never double-fires
     this._lastAuto = performance.now();
+  }
+
+  /** What `cam` sees (as for setCamera, or a trainer.camMeta), on a 2D canvas of its size, to keep or
+   *  to read pixels from. It comes out of the GPU's memory: a WebGPU canvas drawn into another one is
+   *  black in Safari on the iPhone. The view stays as it is. */
+  async snapshot(cam) {
+    const { trainer } = this.s, { device, canvasFormat: format } = trainer, { w, h } = cam;
+    const bytesPerRow = 256 * Math.ceil(w / 64);
+    const texture = device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const buffer = device.createBuffer({ size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    trainer.renderView(cam, { getCurrentTexture: () => texture }, 0, cam.offset || 0);
+    const enc = device.createCommandEncoder();
+    enc.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [w, h]);
+    device.queue.submit([enc.finish()]);
+    await buffer.mapAsync(GPUMapMode.READ);
+    const from = new Uint8Array(buffer.getMappedRange()), image = new ImageData(w, h), [r, b] = format.startsWith('bgra') ? [2, 0] : [0, 2];
+    for (let y = 0, o = 0; y < h; y++) {
+      for (let i = y * bytesPerRow, end = i + 4 * w; i < end; i += 4, o += 4) {
+        image.data[o] = from[i + r]; image.data[o + 1] = from[i + 1]; image.data[o + 2] = from[i + b]; image.data[o + 3] = 255;
+      }
+    }
+    buffer.destroy(); texture.destroy();
+    const canvas = Object.assign(document.createElement('canvas'), { width: w, height: h });
+    canvas.getContext('2d').putImageData(image, 0, 0);
+    return canvas;
   }
 
   _tick(frameCount, training) {

@@ -89,12 +89,10 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
   } catch (e) { session.dispose(); throw e; }
   session.view.attach(canvas);
   session.start();
-  let improved = false, shown = null, posing = false;   // where the view stands · it is lent to the picture
+  let improved = false;
 
   /** pose { R, t }: the frame fills the canvas like object-fit: cover */
   function look({ R, t }) {
-    shown = { R, t };
-    if (posing) return;
     const { width: w, height: h } = canvas;
     session.view.setCamera({ R, t, f: f * Math.max(w / frame.w, h / frame.h), cx: w / 2, cy: h / 2, w, h });
   }
@@ -102,18 +100,9 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
   /** the picture of a link to it, as wide as chats and feeds show one: from the middle of
    *  the walk, between what fills it and all of an upright photograph */
   async function snapshot() {
-    const cv = document.createElement('canvas'), out = document.createElement('canvas');
-    const w = out.width = cv.width = Math.floor(Math.min(1200, Math.sqrt(1.91 * screenW * screenH))), h = out.height = cv.height = Math.floor(w / 1.91);
-    posing = true;
-    session.view.attach(cv);
-    session.view.setCamera({ ...cams[cams.length >> 1], f: f * Math.sqrt(w / frame.w * h / frame.h), cx: w / 2, cy: h / 2, w, h });
-    session.view.renderNow();
-    await session.trainer.device.queue.onSubmittedWorkDone();
-    out.getContext('2d').drawImage(cv, 0, 0);
-    session.view.attach(canvas);
-    posing = false;
-    if (shown) look(shown);
-    return new Promise((r) => out.toBlob(r, 'image/webp', 0.85));
+    const w = Math.floor(Math.min(1200, Math.sqrt(1.91 * screenW * screenH))), h = Math.floor(w / 1.91);
+    const cv = await session.view.snapshot({ ...cams[cams.length >> 1], f: f * Math.sqrt(w / frame.w * h / frame.h), cx: w / 2, cy: h / 2, w, h });
+    return new Promise((r) => cv.toBlob(r, 'image/webp', 0.85));
   }
 
   return {

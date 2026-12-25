@@ -4,9 +4,10 @@
 // ?iters=2000 keeps the whole spec fast while giving the model enough cycles
 // to clear the broken-pipeline PSNR band.
 import { test, expect } from '@playwright/test';
-import { seedCapture, startCaptureRun, runsStore } from './helpers.mjs';
+import { seedCapture, startCaptureRun, runsStore, blackCopies, brightness } from './helpers.mjs';
 
 test('own-photos run: solve, train, finish, compress, stored, viewable', async ({ page }) => {
+  await blackCopies(page);
   await seedCapture(page, '?iters=2000');
   await startCaptureRun(page);
 
@@ -33,6 +34,16 @@ test('own-photos run: solve, train, finish, compress, stored, viewable', async (
   expect(rec.stateBytes).toBeGreaterThan(10_000);
   expect(rec.sogBytes).toBe(0);
   expect(rec.hasRecon).toBe(true);
+  // its picture is the model, and a snapshot is what the camera saw: right way up, right colours
+  expect(await brightness(page)).toBeGreaterThan(20);
+  const off = await page.evaluate(async () => {
+    const { view, trainer, frames } = window.__splat.session, cam = trainer.camMeta[0], { w, h } = cam;
+    const got = (await view.snapshot(cam)).getContext('2d').getImageData(0, 0, w, h).data, photo = frames[0].rgba;
+    let sum = 0, n = 0;
+    for (let i = 0; i < got.length; i++) if (i % 4 < 3 && photo[i | 3]) { sum += Math.abs(got[i] - photo[i]); n++; }
+    return sum / n;
+  });
+  expect(off).toBeLessThan(15);
 
   // the sog is on demand: the Compress button runs the one compression job,
   // stores the sog and drops the checkpoint

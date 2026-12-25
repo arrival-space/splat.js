@@ -119,3 +119,22 @@ export function frameStats(page) {
     };
   });
 }
+
+/** A WebGPU canvas drawn into another one is black, as in Safari on the iPhone. */
+export const blackCopies = (page) => page.addInitScript(() => {
+  const { getContext } = HTMLCanvasElement.prototype, { drawImage } = CanvasRenderingContext2D.prototype, gpu = new WeakSet();
+  HTMLCanvasElement.prototype.getContext = function (kind, ...o) { if (kind === 'webgpu') gpu.add(this); return getContext.call(this, kind, ...o); };
+  CanvasRenderingContext2D.prototype.drawImage = function (from, ...o) {
+    if (!gpu.has(from)) return drawImage.call(this, from, ...o);
+    this.fillStyle = '#000';
+    this.fillRect(0, 0, this.canvas.width, this.canvas.height);
+  };
+});
+
+/** How bright the picture of the newest stored run is, 0..255. */
+export const brightness = (page) => page.evaluate(async () => {
+  const { listRuns } = await import('/app/js/store.js'), bm = await createImageBitmap((await listRuns())[0].thumb);
+  const ctx = new OffscreenCanvas(bm.width, bm.height).getContext('2d');
+  ctx.drawImage(bm, 0, 0);
+  return ctx.getImageData(0, 0, bm.width, bm.height).data.reduce((sum, v, i) => sum + (i % 4 < 3 ? v : 0), 0) / (3 * bm.width * bm.height);
+});
