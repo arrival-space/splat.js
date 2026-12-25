@@ -276,6 +276,11 @@ body { overflow: hidden; }
 .strip-scroll::-webkit-scrollbar { display: none; }
 .strip-scroll img { -webkit-user-drag: none; user-select: none; }
 .strip .frame { width: 62px; }
+/* a phone has no room for it, not while it trains either */
+@media (max-width: 640px), (max-height: 480px) and (any-pointer: coarse) {
+  .strip { display: none; }
+  .chip-row { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+}
 
 /* ── dock ────────────────────────────────────────────────────────────────── */
 

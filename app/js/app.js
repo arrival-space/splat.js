@@ -2054,7 +2054,7 @@ async function startPrep() {
       return;
     }
     if (placed < S.photos.length) {
-      flash(`${placed} of ${S.photos.length} images placed — the ones tagged in the strip never connected.`, 9000);
+      flash(`${placed} of ${S.photos.length} images placed — ${PHONE.matches ? 'the others' : 'the ones tagged in the strip'} never connected.`, 9000);
     }
 
     // avatar mode: native-resolution windows of the person join the cameras
