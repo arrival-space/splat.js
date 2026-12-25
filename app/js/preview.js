@@ -10,6 +10,7 @@ import { createSession, solveTierOpts, undistortFrames } from '../../src/index.j
 import { camCentre } from './viewport.js';
 import { buildReconJson } from './session_io.js';
 import { plyToSog } from './sog.js';
+import { recall } from './seen.js';
 
 const POINTS = 15000;   // of the scan's and the solve's, three splats each: more cost time and add little
 const HALF_UNTIL = 600;   // steps on pictures of half the size, which are quicker, before the full ones
@@ -26,40 +27,38 @@ export function fit(canvas) {
   canvas.width = Math.floor(innerWidth * k); canvas.height = Math.floor(innerHeight * k);
 }
 
-/** photos: [{ blob, R, t, up }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
+/** photos: [{ seen (seen.js), R, t, up }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
  *  cameras' focal length and lens distortion are given in. Draws into `canvas` (WebGPU).
  *  Resolves when there is something to see; onStep(what, share of that time gone by) until
  *  then, onDone after either half. */
 export async function startPreview(canvas, { photos, points, frame }, { iters = 3000, onStep = () => {}, onDone = () => {}, onLost = () => {} } = {}) {
-  const long = Math.max(frame.w, frame.h);
   const session = createSession({
     maxIters: FIRST, holdout: -1, refineEvery: 500, initTarget: 2 * POINTS, lowMem: true,
     gpuChunkMs: 100, fenceRing: 2, viewEvery: 1000,   // the page stays quick, the view may turn
     maxViewW: screenW + 32, maxViewH: screenH + 32,   // and a tile or two, for another shape of the same size
-    frames: { trainMaxDim: long, featMaxDim: long },
     trainer: { maxIters: iters, shDeg: 0, maxSplats: 120000, capMult: 8, growRate: 0.05, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25, posLrScale: 2, sizeLrScale: 4, turnLrScale: 5 },
   });
   session.on('log', (m) => console.log('[preview]', m));
   session.on('stage', ({ stage, done, total }) => {
     // the shares as measured: 25 to 93 photographs, two scans, two GPUs
-    if (stage === 'features') onStep('Comparing the photos', 0.15 + 0.3 * done / total);
+    if (stage === 'matching') onStep('Comparing the photos', 0.1 + 0.2 * done / total);
     if (stage === 'register') onStep('Placing the photos', 0.57);
   });
   session.on('event', (e) => { if (e.kind === 'train-complete') onDone(); if (e.kind === 'device-lost') onLost(); });
   let cams, f;
   try {
-    const files = photos.map((p, i) => ({ source: p.blob, name: `p${i}` })), of = (im) => photos[order(im)];
-    let frames = await session.load(files), recon = null;
+    const load = () => photos.map((p, i) => recall(p.seen, `p${i}`)), of = (im) => photos[order(im)], known = load();
+    let frames = session.useFrames(known.map((k) => k.frame)), recon = null;
     const s = frames[0].fw / frame.w;
     try {
       for (const im of frames) im.pose = of(im);
-      recon = await session.solve({ ...solveTierOpts('quick'), workers: 4, uiYield: true, focalPx: frame.f * s, pairRelax: false });
+      recon = await session.solve({ ...solveTierOpts('quick'), workers: 4, uiYield: true, focalPx: frame.f * s, pairRelax: false, _feats: known.map((k) => k.feats) });
       if (recon.cams.length < 0.8 * frames.length) throw new Error(`${recon.cams.length} of ${frames.length} photos placed`);
       const solved = recon.cams.map((c) => ({ from: of(frames[c.imgIdx]), to: c }));
       recon.points = thin([...along(thin(points), solved), ...recon.points]);
     } catch (e) {   // too little to compare: the scan's own cameras
       console.warn('[preview] not solved', e);
-      frames = await session.load(files);
+      frames = session.useFrames(load().map((k) => k.frame));
       recon = session.useReconstruction({
         k1: frame.k1, k2: frame.k2, points: thin(points), upright: true,   // the scan's were turned already
         cams: frames.map((im, i) => ({ R: of(im).R, t: of(im).t, imgIdx: i, f: frame.f * s, cx: im.fw / 2, cy: im.fh / 2 })),

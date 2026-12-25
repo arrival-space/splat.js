@@ -27,7 +27,7 @@ const APP = new URLSearchParams(location.search).has('app');       // the QR cod
 const $ = (id) => document.getElementById(id);
 const view = $('view');
 
-const ms = { frame: [], pump: [], track: [], late: [], adjust: [], focal: [], dense: [], find: [], grab: [], jpeg: [], cover: [], there: [], back: [] };
+const ms = { frame: [], pump: [], track: [], late: [], adjust: [], focal: [], dense: [], find: [], grab: [], jpeg: [], cover: [], there: [], back: [], seen: [] };
 const at = (a, p) => (a.length ? [...a].sort((x, y) => x - y)[Math.floor(p * (a.length - 1))] : 0);
 const middle = (a) => at(a, 0.5);
 const pair = (a) => `${at(a, 0.5).toFixed(0)}/${at(a, 0.95).toFixed(0)}`;
@@ -239,6 +239,11 @@ const on = {
     const p = photos.find((q) => q.id === m.id);
     if (p) p.blob = m.blob;
   },
+  seen(m) {
+    ms.seen.push(m.ms);
+    const p = photos.find((q) => q.id === m.id);
+    if (p) p.seen = m.seen;
+  },
   cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; cloud.cover(m.parts); look(); } },
   settled(m) { rested = true; settled(m); },
   points(m) { ms.dense.push(m.ms); if (m.segment === segment) cloud.add(m, performance.now()); },
@@ -291,7 +296,7 @@ const NUMBERS = new URLSearchParams(location.search).has('numbers');   // ?numbe
 function numbers() {
   return `${cloud.count} points · ${keyframes} keyframes · ${lost} lost, ${found} found${gaps.length ? ` after ${gaps.map((s) => s.toFixed(1)).join(', ')} s` : ''}\n${ms.frame.length ? (1000 / at(ms.frame, 0.5)).toFixed(0) : 0} fps · skipped ${skipped.init} before the map, ${skipped.tracking} in it, ${skipped.lost} lost\n` +
     `ms (median/p95): camera ${pair(ms.pump)} · track ${pair(ms.track)} · on screen after ${pair(ms.late)} · to the worker ${pair(ms.there)} · back ${pair(ms.back)}\n` +
-    `adjust ${pair(ms.adjust)} · focal ${pair(ms.focal)} · points ${pair(ms.dense)} · search ${pair(ms.find)}${nearest ? `, best ${nearest.matched} matched, ${nearest.followed} followed, ${nearest.agreed} agreed` : ''}\nphotos ${photos.length}, ${soft} soft, ${(photos.reduce((s, p) => s + (p.blob ? p.blob.size : 0), 0) / 1e6).toFixed(0)} MB · grab ${pair(ms.grab)} · jpeg ${pair(ms.jpeg)}, ${(encoding.ms / 1000).toFixed(0)} s in all with ${encoding.skipped} skipped · cover ${pair(ms.cover)} · focal length ${frame ? (frame.f / EDGE).toFixed(3) : '—'}`;
+    `adjust ${pair(ms.adjust)} · focal ${pair(ms.focal)} · points ${pair(ms.dense)} · search ${pair(ms.find)}${nearest ? `, best ${nearest.matched} matched, ${nearest.followed} followed, ${nearest.agreed} agreed` : ''}\nphotos ${photos.length}, ${soft} soft, ${(photos.reduce((s, p) => s + (p.blob ? p.blob.size : 0), 0) / 1e6).toFixed(0)} MB · grab ${pair(ms.grab)} · jpeg ${pair(ms.jpeg)}, landmarks ${pair(ms.seen)}, ${(encoding.ms / 1000).toFixed(0)} s in all with ${encoding.skipped} skipped · cover ${pair(ms.cover)} · focal length ${frame ? (frame.f / EDGE).toFixed(3) : '—'}`;
 }
 
 function paint(now) {
@@ -402,13 +407,15 @@ async function finish() {
     cloud.poses = m.poses.map((c) => stood(c, G));
     toStart();
   }
-  progress('Saving the photos', 0.07);
-  for (let i = 0; i < 50 && photos.some((p) => !p.blob); i++) await new Promise((r) => setTimeout(r, 100));   // the last are being encoded
-  const use = await keepPhotos() ? photos.filter((p) => p.blob && p.pose) : [];
-  if (use.length < ENOUGH) { made(); return; }
-  progress('Loading the photos', 0.1);
+  // the last are being encoded, and their landmarks found
+  const ready = async (what) => { for (let i = 0; i < 100 && photos.some((p) => !p[what]); i++) await new Promise((r) => setTimeout(r, 100)); };
+  await ready('blob');
+  const saved = keepPhotos();   // meanwhile
+  await ready('seen');
+  const use = photos.filter((p) => p.seen && p.pose);
+  if (use.length < ENOUGH) { await saved; made(); return; }
   try {   // the first splat, from the scan's own cameras and points
-    preview = await startPreview($('first'), { photos: use.map((q) => ({ blob: q.blob, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
+    preview = await startPreview($('first'), { photos: use.map((q) => ({ seen: q.seen, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
       onStep: (step, share) => progress(step, 0.1 + 0.9 * share),
       onDone: made,
       onLost: () => { preview = null; if (making) made(); else look(); },

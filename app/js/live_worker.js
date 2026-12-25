@@ -5,7 +5,7 @@
 //   adjust  the bundle adjustments the tracker asks for, so it never waits
 //   dense   a keyframe's points for the screen (src/live/dense.js), and which of
 //           them the photographs cover (src/live/coverage.js)
-//   photo   a photograph's JPEG
+//   photo   a photograph's JPEG, and what the preview's solve needs of it (seen.js)
 //
 // The page feeds `track` and draws what comes back; track talks to the other
 // two over message ports.
@@ -15,6 +15,7 @@ import { Coverage, centre } from '../../src/live/coverage.js';
 import { gauss5, focusScore } from '../../src/io/focus.js';
 import { DenseMap } from '../../src/live/dense.js';
 import { bundleAdjust } from '../../src/sfm/ba.js';
+import { see } from './seen.js';
 
 function toGray(rgba, out) {
   for (let i = 0, j = 0; i < out.length; i++, j += 4) out[i] = (0.299 * rgba[j] + 0.587 * rgba[j + 1] + 0.114 * rgba[j + 2]) / 255;
@@ -136,6 +137,8 @@ const roles = {
       bitmap.close();
       const blob = await cv.convertToBlob({ type: 'image/jpeg', quality: 0.95 });
       postMessage({ type: 'photo', id, blob, ms: performance.now() - t0 });
+      const t1 = performance.now(), seen = see(cv), { frame, feats } = seen;
+      postMessage({ type: 'seen', id, seen, ms: performance.now() - t1 }, [frame.gray, frame.rgba, feats.x, feats.y, feats.scale, feats.angle, feats.desc].map((a) => a.buffer));
     };
   },
 };

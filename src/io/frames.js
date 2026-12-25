@@ -273,13 +273,18 @@ export function processSource(src, srcW, srcH, name, trainCap, opts = {}, preRes
     emptyFrac: empty / (tw * th),          // at or below maskBgCut
     guardFrac: guarded / (tw * th),        // empty pixels excluded by the guard ring
     thumb: thumbCtx.canvas,
-    /** sample training-res RGB at feature-scale pixel coords */
-    sampleColor(x, y) {
-      const sx = Math.min(tw - 1, Math.max(0, Math.round(x * tw / fw)));
-      const sy = Math.min(th - 1, Math.max(0, Math.round(y * th / fh)));
-      const i = (sy * tw + sx) * 4;
-      return [rgba[i] / 255, rgba[i + 1] / 255, rgba[i + 2] / 255];
-    },
+    sampleColor: colourAt({ fw, fh, tw, th, rgba }),
+  };
+}
+
+/** a frame's sampleColor: training-res RGB at feature-scale pixel coords (a function does not
+ *  go through postMessage: a frame made in a worker gets it here) */
+export function colourAt({ fw, fh, tw, th, rgba }) {
+  return (x, y) => {
+    const sx = Math.min(tw - 1, Math.max(0, Math.round(x * tw / fw)));
+    const sy = Math.min(th - 1, Math.max(0, Math.round(y * th / fh)));
+    const i = (sy * tw + sx) * 4;
+    return [rgba[i] / 255, rgba[i + 1] / 255, rgba[i + 2] / 255];
   };
 }
 
