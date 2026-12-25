@@ -3403,7 +3403,7 @@ function renderControls() {
     c.appendChild(put);
     return;
   }
-  if (S.share) {
+  if (S.share && !S.share.spaceClosed) {
     // a shared creation is also a walkable arrival space — one click away
     const enter = document.createElement('a');
     enter.className = 'cbtn rest';
@@ -3998,7 +3998,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
     ${link && S.share ? `<div class="sh-link">
       <input id="sh-url" type="text" readonly value="${esc(shareLink(S.share.id))}">
       <div class="upcard-row sh-linkrow">
-        <a class="linkish sh-enter" href="https://arrival.space/${encodeURIComponent(S.share.id)}" target="_blank" rel="noopener">Enter the space ↗</a>
+        ${S.share.spaceClosed ? '' : `<a class="linkish sh-enter" href="https://arrival.space/${encodeURIComponent(S.share.id)}" target="_blank" rel="noopener">Enter the space ↗</a>`}
         <button type="button" class="btn btn-outline sh-qr">QR code</button>
         ${navigator.share ? '<button type="button" class="btn btn-outline" id="sh-native">Share …</button>' : ''}
         <button type="button" class="btn btn-accent" id="sh-copy">Copy link</button>
@@ -4317,7 +4317,7 @@ async function restoreShared(spaceId) {
     flash('Loading the shared creation …', 120000);
     const { resolveShare } = await import('./share.js');
     const sh = await resolveShare(spaceId);
-    S.share = { id: spaceId, title: sh.title };
+    S.share = { id: spaceId, title: sh.title, spaceClosed: sh.spaceClosed };
     // the tile's image is already in the browser cache — let it stand in
     // for the model while the SOG streams
     const heroSrc = (sh.splatjs && sh.splatjs.thumbUrl) || sh.screenshotUrl;

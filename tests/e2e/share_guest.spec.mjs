@@ -1,11 +1,11 @@
-// A scan is shared from the start page without an account: a link to the files, made with an
+// A scan is shared from the start page without an account: a space of its own, made with an
 // anonymous key and remembered with the scan. Logging in from the card offers the rest.
 import { test, expect } from '@playwright/test';
 
 test.use({ viewport: { width: 393, height: 852 }, hasTouch: true });
 
 test('a scan on the start page is shared without a login', async ({ page, context }) => {
-  const keys = new Set();
+  const keys = new Set(), stamps = [];
   await context.route(/^https:\/\/(api-live\.arrival\.space|cdn\.test)/, (route) => {
     const q = route.request(), u = new URL(q.url()), p = u.pathname, headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
     const json = (o, status = 200) => route.fulfill({ status, headers, contentType: 'application/json', body: JSON.stringify(o) }), ok = (data) => json({ status: 'success', data });
@@ -20,7 +20,7 @@ test('a scan on the start page is shared without a login', async ({ page, contex
     if (p.endsWith('/files/upload')) return ok({ params: { method: 'PUT', url: `https://cdn.test/${q.postDataJSON().file_name}?sig=1`, headers: {} } });
     if (p.endsWith('/files/upload-complete')) return ok({ resource_key: 'rk' });
     if (p.endsWith('/create-space')) return ok({ space_url: 'https://arrival.space/9_1?claim=x' });
-    if (key === 'anon' && q.method() === 'PUT') return json({ status: 'error', message: 'no' }, 403);   // as the server on live does
+    if (q.method() === 'PUT') stamps.push({ key, ...q.postDataJSON() });
     return ok({ items: [] });
   });
   await page.goto('/app/index.html');
@@ -43,7 +43,8 @@ test('a scan on the start page is shared without a login', async ({ page, contex
   await page.click('#sh-go');
   await expect(page.locator('#sh-done')).toBeVisible();
   const link = await page.inputValue('#sh-done-url');
-  expect(new URL(link).searchParams.get('model')).toBe('https://cdn.test/kitchen.sog');
+  expect(new URL(link).searchParams.get('space')).toBe('9_1');
+  expect(stamps).toMatchObject([{ key: 'anon', privacy: 'Link Only', splatjs: { sogUrl: 'https://cdn.test/kitchen.sog' } }]);
   expect([...keys]).toEqual(['anon']);
   expect(context.pages().length).toBe(1);   // no login window
 

@@ -11,10 +11,10 @@
 //   Public scenes are also registered through the platform's publish route
 //   (feed order, and the creator's followers are told only when they chose so).
 //
-//   share link:  shareLink() in arrival.js, which opens <app>/index.html?space=<spaceId>
+//   share link:  shareLink() in arrival.js
 //   enter space: https://arrival.space/<spaceId>
 
-import { getToken, api, uploadFile, asGuest, forgetRevokedToken, storedToken, appPage, shareLink, API_BASE } from './arrival.js';
+import { getToken, api, uploadFile, asGuest, forgetRevokedToken, storedToken, shareLink, API_BASE } from './arrival.js';
 import { buildReconJson } from './session_io.js';
 import { zipStore } from './zip.js';
 
@@ -22,9 +22,7 @@ const API = `${API_BASE}/api/v1`;
 
 /** Publish the current run as a shared arrival space, or with `update` (a space
  *  id) as the new splat of a scene shared before: its link, date, visits and
- *  privacy stay. Returns { spaceId, spaceUrl, link, files, shut }: files is a link to the
- *  uploaded splat itself, shut: the account's plan has no "Link Only", so the space stayed
- *  closed and only that link works. */
+ *  privacy stay. Returns { spaceId, spaceUrl, link }. */
 export async function shareCreation(S, sogBlob, {
   title, privacy = 'Link Only', includePhotos = false, informFollowers = false, thumbBlob = null,
   popup = null, onStatus = () => {}, onProgress = () => {}, recon: reconOverride = null,
@@ -124,7 +122,7 @@ export async function shareCreation(S, sogBlob, {
       psnrTest: S.psnrTest ? { psnr: S.psnrTest.psnr, frames: S.psnrTest.frames.length } : null,
     };
     const dB = st.psnrTest ? st.psnrTest.psnr : st.psnrTrain;
-    const { planLimited } = (await api(`/spaces/${spaceId}`, token, {
+    await api(`/spaces/${spaceId}`, token, {
       ...(was ? { title } : { privacy }),
       // a description somebody wrote stays
       ...(was && !was.description.includes(TRAINED) ? {} : {
@@ -148,10 +146,7 @@ export async function shareCreation(S, sogBlob, {
         psnrTrain: st.psnrTrain,
         psnrTest: st.psnrTest,
       },
-    }, 'PUT').catch((e) => {
-      if (!guest) throw e;
-      return { data: { planLimited: true } };   // the server on live does not let a guest do this yet
-    })).data;
+    }, 'PUT');
 
     // 4b) the space opens on the capture's own flight (WEB-7704). Best-effort:
     //     the share is complete and correct without an intro.
@@ -172,8 +167,7 @@ export async function shareCreation(S, sogBlob, {
       } catch (e) { console.warn('publish registration skipped:', e.message); }
     }
 
-    const files = filesLink(sogUrl, rz.fileUrl);
-    return { spaceId, spaceUrl, link: planLimited ? files : shareLink(spaceId), files, shut: !!planLimited };
+    return { spaceId, spaceUrl, link: shareLink(spaceId) };
   } catch (e) {
     if (!guest && forgetRevokedToken(e)) {
       throw new Error('your Arrival.Space key was revoked — press Share again to sign in');
@@ -184,8 +178,6 @@ export async function shareCreation(S, sogBlob, {
 
 /** Shared without an account: nobody owns it, and nothing promises that it stays. */
 export const shareAsGuest = (S, sogBlob, opts) => asGuest((guest) => shareCreation(S, sogBlob, { ...opts, guest }));
-
-const filesLink = (sogUrl, reconUrl) => `${appPage()}?${new URLSearchParams({ model: sogUrl, recon: reconUrl })}`;
 
 const TRAINED = 'splats trained in the browser by Splat.js';
 

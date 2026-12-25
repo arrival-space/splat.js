@@ -648,7 +648,7 @@ function sayShare() {
   go.disabled = !ready;
   const renamed = !!link && link.title !== name();
   go.hidden = !!link && link.of === packed && !renamed;
-  go.textContent = !ready ? 'One moment …' : !link ? 'Get the link' : !mine || link.shut ? 'Get a new link' : renamed ? 'Change the name' : 'Show this one under the link';
+  go.textContent = !ready ? 'One moment …' : !link ? 'Get the link' : !mine ? 'Get a new link' : renamed ? 'Change the name' : 'Show this one under the link';
   keep.hidden = !ready || !!mine || (hasToken() && !link);
   keep.textContent = hasToken() ? 'Keep it in my account' : 'Log in to keep it';
   $('sh-say').textContent = `Anyone with the link can look around in it, without an account. ${link && link.instead ? 'This is a new link: the first one may stop working. ' : ''}${
@@ -656,7 +656,7 @@ function sayShare() {
 }
 
 /** what the scan on the start page keeps of its link */
-const linkOf = (l) => ({ link: l ? l.link : null, spaceId: l && !l.guest && !l.shut ? l.spaceId : null });
+const linkOf = (l) => ({ link: l ? l.link : null, spaceId: l && !l.guest ? l.spaceId : null });
 
 /** `go`: the button that was pressed · inAccount: the preview goes into an Arrival.Space account, which may take a login */
 async function makeLink(go, inAccount) {
@@ -673,7 +673,6 @@ async function makeLink(go, inAccount) {
     const made = inAccount ? await shareCreation({}, of.sog, { ...about, popup, update: was && !was.guest && was.spaceId }) : await shareAsGuest({}, of.sog, about);
     if (scan === created) {   // not started over meanwhile
       link = { ...made, of, title, guest: !inAccount, instead: !!was && was.guest };
-      if (was && was.shut && !was.guest) Object.assign(link, { shut: true, link: made.files });
       patchRun(previewId(scan), { name: title, ...linkOf(link) });   // there it has the link too
       $('sh-url').value = link.link;
       $('sh-code').innerHTML = qrSvg(link.link);

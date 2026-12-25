@@ -64,14 +64,15 @@ function randomString(n) {
 
 /** The app's page, from any page of it: sign-ins come back to it, shared links open in it.
  *  Always index.html: the bare /splat-js address loses its query on the way through the CDN. */
-export const appPage = () => new URL('index.html', document.baseURI).href;
+const appPage = () => new URL('index.html', document.baseURI).href;
 
 /** Where the login window comes back to. From arrival.space it is on another host: an iPhone with
  *  the Arrival.Space app opens addresses of arrival.space in the app, and the login ended there. */
 const loginPage = () => (location.origin === 'https://arrival.space' ? 'https://ugc.arrival.space/splatjs/login.html' : new URL('../login.html', import.meta.url).href);
 
-/** The link to a shared splat. */
-export const shareLink = (spaceId) => `${appPage()}?space=${spaceId}`;
+/** The link to a shared splat. On arrival.space a page of the server, which has its title and picture
+ *  for the preview a chat shows (backend splatjs_shares.js) and goes on to the viewer. */
+export const shareLink = (spaceId) => (location.origin === 'https://arrival.space' ? `https://arrival.space/splat-${spaceId}` : `${appPage()}?space=${spaceId}`);
 
 /** RFC 7591 dynamic registration, once per origin+API host. */
 async function getClient() {
