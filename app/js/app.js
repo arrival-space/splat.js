@@ -15,7 +15,7 @@ import { saveCapture, loadLastCapture, listCaptures } from './store.js';
 import { zipStore } from './zip.js';
 import { readCapture, shareButton } from './capture_file.js';
 import { qrSvg } from './qr.js';
-import { sendToArrival, hasToken, focusSignIn, onLogin, shareLink, API_BASE } from './arrival.js';
+import { sendToArrival, getToken, hasToken, focusSignIn, onLogin, shareLink, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
@@ -965,12 +965,15 @@ const openRun = (r) => restoreSession({
   localRun: r,
 });
 
+/** the link a run was shared with; one made without a login has no space of its own */
+const linkTo = (r) => r.link || (r.spaceId && shareLink(r.spaceId));
+
 /** a run that was shared carries the share's management too — rename, the Community listing,
  *  the kill switch — but only when the account that owns it is signed in here (`sh`, from
  *  /splatjs/mine) */
 const runShareItems = (r, sh) => [
   ...(sh ? shareMenuItems(sh)
-    : r.spaceId ? [{ label: 'Copy link', act: async () => { try { await navigator.clipboard.writeText(shareLink(r.spaceId)); flash('Link copied.', 2500); } catch { flash(shareLink(r.spaceId), 8000); } } }] : []),
+    : linkTo(r) ? [{ label: 'Copy link', act: async () => { try { await navigator.clipboard.writeText(linkTo(r)); flash('Link copied.', 2500); } catch { flash(linkTo(r), 8000); } } }] : []),
   r.sog && r.recon && (!r.spaceId || sh) && { label: sh ? 'Update share' : 'Share', act: () => shareDialog(r) },
 ];
 
@@ -1004,7 +1007,7 @@ async function localRunTiles(runs, shares = new Map()) {
     // the capture, then the stats line
     const desc = r.status === 'finished'
       ? `Trained on this device from ${r.frames ? `${fmt(r.frames)} photos` : 'your photos'}` +
-        `${r.iter ? `, ${fmt(r.iter)} cycles` : ''}${r.minutes ? ` in ${r.minutes} min` : ''}. ${r.spaceId ? 'Shared — anyone with the link can view it.' : 'Never uploaded.'}`
+        `${r.iter ? `, ${fmt(r.iter)} cycles` : ''}${r.minutes ? ` in ${r.minutes} min` : ''}. ${linkTo(r) ? 'Shared — anyone with the link can view it.' : 'Never uploaded.'}`
       : '';
     if (r.spaceId) b.dataset.spaceId = r.spaceId;
     b.innerHTML = `
@@ -3972,8 +3975,10 @@ function uploadDialog() {
 }
 
 /** Share the finished run: one link that opens the viewer (tour + compare
- *  + stats) with an arrival space behind it. Same sign-in as Upload. */
+ *  + stats) with an arrival space behind it. Without a login it is only the link,
+ *  which nothing promises to keep. */
 function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
+  const guest = !hasToken();
   // rec: share a STORED local scene (sog + recon + thumb from IndexedDB) —
   // no live session required
   document.getElementById('upcard')?.remove();
@@ -4005,12 +4010,12 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
     <label class="upcard-opt" id="sh-into-row" hidden>Share as
       <select id="sh-into"><option value="">a new scene</option></select></label>
     <input id="sh-title" type="text" spellcheck="false" maxlength="80">
-    <label class="upcard-opt" id="sh-priv-row"><input type="checkbox" id="sh-priv" checked>
+    <label class="upcard-opt" id="sh-priv-row"><input type="checkbox" id="sh-priv" ${guest ? '' : 'checked'}>
       Publish to Community</label>   <!-- checked stores "Open" (the only privacy the gallery lists); off stores "Link Only", which still resolves -->
     <span class="sh-hint" id="sh-hint"></span>
     <label class="upcard-opt" id="sh-inform-row"><input type="checkbox" id="sh-inform" checked>
       Tell my followers about it</label>
-    ${needsPhotos && (S.loadedFiles || []).length ? `
+    ${!guest && needsPhotos && (S.loadedFiles || []).length ? `
     <label class="upcard-opt"><input type="checkbox" id="sh-photos">
       Include the ${S.loadedFiles.length} photographs (${photoMb} MB) so viewers can compare</label>` : ''}
     <div class="upcard-row">
@@ -4025,7 +4030,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
     <div class="sh-link" id="sh-done" hidden>
       <input id="sh-done-url" type="text" readonly>
       <div class="upcard-row sh-linkrow">
-        <a class="linkish sh-enter" id="sh-done-enter" target="_blank" rel="noopener">Enter the space ↗</a>
+        ${guest ? '' : '<a class="linkish sh-enter" id="sh-done-enter" target="_blank" rel="noopener">Enter the space ↗</a>'}
         <button type="button" class="btn btn-outline sh-qr">QR code</button>
         ${navigator.share ? '<button type="button" class="btn btn-outline" id="sh-done-native">Share …</button>' : ''}
         <button type="button" class="btn btn-accent" id="sh-done-copy">Copy link</button>
@@ -4033,6 +4038,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
       <label class="upcard-opt sh-manage" id="sh-done-manage" hidden><input type="checkbox" id="sh-done-listing">
         Publish to Community</label>
     </div>
+    ${guest && !link && !downloadsOnly ? '<button type="button" class="btn btn-outline" id="sh-login">Log in to keep or publish it</button>' : ''}
     ${acts.length ? `<div class="sh-dl">${downloadsOnly ? '' : '<span class="sh-dl-head">Or download</span>'}
       ${acts.map((a) => `<button type="button" data-dl="${a.act}"><b>${esc(a.label)}</b><span>${esc(a.sub)}</span></button>`).join('')}
     </div>` : ''}`;
@@ -4108,14 +4114,14 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
   const into = card.querySelector('#sh-into');
   const go = card.querySelector('#sh-go');
   const syncInform = () => {
-    card.querySelector('#sh-priv-row').hidden = !!into.value;
+    card.querySelector('#sh-priv-row').hidden = guest || !!into.value;
     card.querySelector('#sh-inform-row').hidden = !!into.value || !priv.checked;
     // what the choice means, in the one line it takes to say it
     card.querySelector('#sh-hint').textContent = into.value
       ? 'Replaces the splat. The link, the place in Community and the visits stay.'
       : priv.checked
       ? 'On the wall for everyone, and anyone with the link can open it.'
-      : 'Only people you send the link to.';
+      : `Only people you send the link to.${guest ? ' Without a login it may be deleted after a while.' : ''}`;
     // and the button promises what actually happens: nothing is published
     // when the scene is only a link
     go.textContent = into.value ? 'Update' : priv.checked ? 'Share' : 'Get link';
@@ -4149,18 +4155,17 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
     if (e.key === 'Enter') card.querySelector('#sh-go').click();
     if (e.key === 'Escape') close();
   });
+  const again = () => { shareDialog(rec); $('sh-title').value = input.value; };
+  const login = card.querySelector('#sh-login');
+  if (login) login.addEventListener('click', async () => { if (await logIn() && card.isConnected) again(); });
   card.querySelector('#sh-go').addEventListener('click', async () => {
+    if (guest === hasToken()) { again(); return; }   // logged in or out meanwhile: another choice
     const title = input.value.trim() || 'My splat';
     const update = into.value || null;
     const privacy = update ? shared.find((s) => String(s.id) === update).privacy
       : card.querySelector('#sh-priv').checked ? 'Open' : 'Link Only';
     const includePhotos = !!card.querySelector('#sh-photos')?.checked;
     const informFollowers = !update && privacy === 'Open' && !!card.querySelector('#sh-inform')?.checked;
-    const popup = hasToken() ? null : window.open('', 'arrival-oauth', 'width=480,height=720');
-    if (!hasToken() && !popup) {
-      flash('The sign-in window was blocked — allow popups for this site and try again.', 8000);
-      return;
-    }
     // the card STAYS: the work belongs where the press happened, and so does
     // the link it produces — a result does not belong in a corner note
     const form = card.querySelector('.sh-form');
@@ -4170,16 +4175,17 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
     const say = (m) => { if (live()) card.querySelector('#sh-status').textContent = m; };
     const pct = (p) => { if (live()) card.querySelector('#sh-bar').style.width = `${p}%`; };
     form.hidden = true;
+    if (login) login.hidden = true;
     work.hidden = false;
     head.textContent = update ? `Updating ${title} …` : privacy === 'Open' ? 'Publishing your scene …' : 'Making your link …';
     say('Preparing the model …');
     S.uploading = true;
     try {
-      const { shareCreation } = await import('./share.js');
+      const { shareCreation, shareAsGuest } = await import('./share.js');
       const sog = rec ? rec.sog : await getSogBlob();
       const thumb = rec ? (rec.thumb || null) : ((await photoThumb()) || (await renderShareThumb()));
-      const { spaceId, spaceUrl, link } = await shareCreation(S, sog, {
-        title, privacy, includePhotos, informFollowers, thumbBlob: thumb, popup, update,
+      const { spaceId, spaceUrl, link } = await (guest ? shareAsGuest : shareCreation)(S, sog, {
+        title, privacy, includePhotos, informFollowers, thumbBlob: thumb, update,
         device: deviceLabel(),   // local runs were trained on this very machine
         ...(rec ? {
           recon: rec.recon,
@@ -4193,24 +4199,25 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
         onProgress: pct,
       });
       // the run on this device is now that scene: same name, and it knows its space
+      const made = { link, ...(guest ? {} : { spaceId }) };
       try {
         const runId = rec ? rec.id : S.runId;
-        if (runId) { const { patchRun } = await import('./store.js'); await patchRun(runId, { name: title, spaceId }); }
-        if (rec) rec.spaceId = spaceId;
+        if (runId) { const { patchRun } = await import('./store.js'); await patchRun(runId, { name: title, ...made }); }
+        if (rec) Object.assign(rec, made);
         if (!rec && S.preset) S.preset.name = title;
       } catch (e) { console.warn('run record not updated', e); }
       // the scene on screen is that space now: its button becomes the link,
       // so a second press can no longer make a second space
-      if (S.session && (!rec || rec === S._localRun)) {
+      if (!guest && S.session && (!rec || rec === S._localRun)) {
         S.share = { id: spaceId, title, privacy };   // what it chose, so the card need not ask
         renderControls();
       }
-      renderAccount();   // the share may have signed this visitor in
+      if (!S.session) mountWall().catch(() => {});   // its menu there has the link now
 
       if (!live()) {   // closed while it worked — then the note is all there is
         flash(`${title} is ${update ? 'updated' : 'shared'}`, 300000, [
           { label: 'View link', href: link },
-          { label: 'Enter the space ↗', href: spaceUrl, blank: true },
+          ...(guest ? [] : [{ label: 'Enter the space ↗', href: spaceUrl, blank: true }]),
           { label: 'Copy link', copy: link },
         ]);
         return;
@@ -4219,7 +4226,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
       head.textContent = update ? `${title} is updated` : privacy === 'Open' ? `${title} is on the wall` : 'Your link is ready';
       const done = card.querySelector('#sh-done');
       card.querySelector('#sh-done-url').value = link;
-      card.querySelector('#sh-done-enter').href = spaceUrl;
+      if (guest) login.hidden = false; else card.querySelector('#sh-done-enter').href = spaceUrl;
       done.hidden = false;
       const urlEl = card.querySelector('#sh-done-url');
       urlEl.addEventListener('focus', () => urlEl.select());
@@ -4232,14 +4239,14 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
         try { await navigator.share({ title, url: link }); } catch { /* dismissed */ }
       });
       // the choice made a moment ago is not final: change it right here
-      wireListing(card.querySelector('#sh-done-manage'), card.querySelector('#sh-done-listing'), spaceId, privacy);
+      if (!guest) wireListing(card.querySelector('#sh-done-manage'), card.querySelector('#sh-done-listing'), spaceId, privacy);
     } catch (e) {
       console.error(e);
-      if (popup && !popup.closed) popup.close();
       // back to the form, with the message where they can act on it
       if (live()) {
         work.hidden = true;
         form.hidden = false;
+        if (login) login.hidden = false;
         head.textContent = 'Share this creation';
       }
       flash(`Share failed: ${e.message}`, 9000);
@@ -5706,20 +5713,25 @@ function wireAccount() {
       flash('Signed out on this device. What you published stays published.', 5000);
       return;
     }
-    // the sign-in window opens INSIDE the click or the browser blocks it
-    const popup = window.open('', 'arrival-oauth', 'width=480,height=720');
-    if (!popup) { flash('The sign-in window was blocked — allow popups for this site and try again.', 8000); return; }
-    try {
-      const { getToken } = await import('./arrival.js');
-      await getToken((m) => flash(m, 60000), popup);
-      await renderAccount();
-      mountWall().catch(() => {});
-      flash('Signed in.', 3000);
-    } catch (e) {
-      if (popup && !popup.closed) popup.close();
-      flash(`Sign-in failed: ${e.message}`, 7000);
-    }
+    logIn();
   });
+}
+
+/** Call it INSIDE the click, or the browser blocks the sign-in window. True when it worked. */
+async function logIn() {
+  const popup = window.open('', 'arrival-oauth', 'width=480,height=720');
+  if (!popup) { flash('The sign-in window was blocked — allow popups for this site and try again.', 8000); return false; }
+  try {
+    await getToken((m) => flash(m, 60000), popup);
+    await renderAccount();
+    mountWall().catch(() => {});
+    flash('Signed in.', 3000);
+    return true;
+  } catch (e) {
+    if (!popup.closed) popup.close();
+    flash(`Sign-in failed: ${e.message}`, 7000);
+    return false;
+  }
 }
 
 function gpuFacts() {

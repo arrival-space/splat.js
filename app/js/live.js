@@ -548,7 +548,7 @@ async function keepPreview() {
     await saveRun({
       id: previewId(created), scan: created, name: name(), status: 'finished', createdAt: now, updatedAt: now,
       iter, maxIters: iter, splats, psnr: null, frames: recon.frames.length, ownSrc: true, sog, thumb, recon: { ...recon, name: name() },
-      spaceId: link && !link.shut ? link.spaceId : null,
+      ...linkOf(link),
     });
     stored = file;
   } catch (e) {
@@ -655,9 +655,12 @@ function sayShare() {
     mine || hasToken() ? 'The preview goes to your Arrival.Space account, the photos stay here.' : 'The photos stay here. Without a login the preview may be deleted after a while: log in to keep it.'}`;
 }
 
+/** what the scan on the start page keeps of its link */
+const linkOf = (l) => ({ link: l ? l.link : null, spaceId: l && !l.guest && !l.shut ? l.spaceId : null });
+
 /** `go`: the button that was pressed · inAccount: the preview goes into an Arrival.Space account, which may take a login */
 async function makeLink(go, inAccount) {
-  const of = packed, scan = created, was = link, title = name(), recon = { ...of.recon, name: title };
+  const of = packed, scan = created, was = link, title = name();
   // the window has to open within the press
   const popup = !inAccount || hasToken() ? null : window.open('', 'arrival-oauth', 'width=480,height=720');
   if (inAccount && !hasToken() && !popup) { $('sh-err').textContent = 'The login window was blocked. Allow pop-ups for this page and press again.'; return; }
@@ -666,12 +669,12 @@ async function makeLink(go, inAccount) {
   const onStatus = (m) => { go.textContent = m; };
   try {
     const { shareCreation, shareAsGuest } = await import('./share.js');
-    const about = { ...of, recon, title, onStatus };
-    const made = inAccount ? await shareCreation({}, of.sog, { ...about, popup, update: was && !was.guest && was.spaceId }) : await shareAsGuest(of.sog, about);
+    const about = { ...of, title, onStatus };
+    const made = inAccount ? await shareCreation({}, of.sog, { ...about, popup, update: was && !was.guest && was.spaceId }) : await shareAsGuest({}, of.sog, about);
     if (scan === created) {   // not started over meanwhile
       link = { ...made, of, title, guest: !inAccount, instead: !!was && was.guest };
       if (was && was.shut && !was.guest) Object.assign(link, { shut: true, link: made.files });
-      if (!link.shut) patchRun(previewId(scan), { name: title, spaceId: link.spaceId });   // there it has the link too
+      patchRun(previewId(scan), { name: title, ...linkOf(link) });   // there it has the link too
       $('sh-url').value = link.link;
       $('sh-code').innerHTML = qrSvg(link.link);
       $('sh-copy').textContent = 'Copy link';

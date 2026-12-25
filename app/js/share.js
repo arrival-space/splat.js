@@ -51,7 +51,7 @@ export async function shareCreation(S, sogBlob, {
     // 2) the recon (tour, compare, stats) — plus the photographs when the
     //    creator opted in (preset runs already reference public URLs).
     //    Photos upload in parallel, four in flight; a stray 429 retries.
-    const recon = reconOverride || buildReconJson(S); // records share without a live session
+    const recon = { ...(reconOverride || buildReconJson(S)), name: title }; // records share without a live session
     if (includePhotos && S.loadedFiles && S.loadedFiles.length) {
       const total = S.loadedFiles.length;
       let done = 0;
@@ -183,7 +183,7 @@ export async function shareCreation(S, sogBlob, {
 }
 
 /** Shared without an account: nobody owns it, and nothing promises that it stays. */
-export const shareAsGuest = (sogBlob, opts) => asGuest((guest) => shareCreation({}, sogBlob, { ...opts, guest }));
+export const shareAsGuest = (S, sogBlob, opts) => asGuest((guest) => shareCreation(S, sogBlob, { ...opts, guest }));
 
 const filesLink = (sogUrl, reconUrl) => `${appPage()}?${new URLSearchParams({ model: sogUrl, recon: reconUrl })}`;
 
