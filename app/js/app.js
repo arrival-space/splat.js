@@ -869,7 +869,7 @@ async function openCaptureSet(rec = null) {
 /** an own capture, restored from this device's storage — a tile for the
  *  wall's This device tab. Every set lives on the Scenes wall; PRESETS stay
  *  as data: gates, data deploys and the official samples' sources. */
-function captureTile(rec) {
+function captureTile(rec, run = null, sh = null) {
   const b = document.createElement('div');
   b.className = 'galtile';
   b.style.cursor = 'pointer';
@@ -881,17 +881,20 @@ function captureTile(rec) {
     : null;
   b.innerHTML = `
     <button class="run-menu" title="Options">⋯</button>
-    <span class="galname">${rec.scan ? 'Scan · ' : ''}${rec.files.length} photos</span>
-    <span class="galmeta">${capWhen ? `${capWhen} · ` : ''}saved</span>`;
-  const img = Object.assign(new Image(), { src: URL.createObjectURL(rec.files[0].blob), alt: '' });
+    <span class="galname">${run ? esc(run.name) : `${rec.scan ? 'Scan · ' : ''}${rec.files.length} photos`}</span>
+    <span class="galmeta">${run ? `${rec.files.length} photos · ` : ''}${capWhen ? `${capWhen} · ` : ''}${run ? 'preview' : 'saved'}</span>`;
+  if (run && run.spaceId) b.dataset.spaceId = run.spaceId;
+  const img = Object.assign(new Image(), { src: URL.createObjectURL((run && run.thumb) || rec.files[0].blob), alt: '' });
   b.prepend(img);
   tileMenu(b.querySelector('.run-menu'), [
-    { label: 'Train', act: async () => {
+    run && { label: 'View', act: () => openRun(run) },
+    { label: run ? 'Train full quality' : 'Train', act: async () => {
       const set = await openCaptureSet(rec);
       if (!set) return;
       open(set);
       if (!WALL_FIRST) showDetail(set);
     } },
+    ...(run ? runShareItems(run, sh) : []),
     { label: 'Share photos', act: () => shareCapture(rec) },
     { label: 'Delete', danger: true, act: async () => {
       const { deleteCapture } = await import('./store.js');
@@ -901,6 +904,7 @@ function captureTile(rec) {
   ]);
   b.addEventListener('click', async () => {
     if (S.picking) { S.pending = await openCaptureSet(rec); paintCard(S.pending); return; }
+    if (run) { openRun(run); return; }
     const set = await openCaptureSet(rec);
     if (!set) return;
     open(set);
@@ -955,9 +959,24 @@ function tileMenu(btn, items) {
   });
 }
 
-async function localRunTiles(shares = new Map()) {
-  const { listRuns, deleteRun } = await import('./store.js');
-  const runs = await listRuns();
+/** a stored result into the viewer, whose Train button reads the record */
+const openRun = (r) => restoreSession({
+  url: URL.createObjectURL(r.sog),
+  reconUrl: URL.createObjectURL(new Blob([JSON.stringify(r.recon)], { type: 'application/json' })),
+  localRun: r,
+});
+
+/** a run that was shared carries the share's management too — rename, the Community listing,
+ *  the kill switch — but only when the account that owns it is signed in here (`sh`, from
+ *  /splatjs/mine) */
+const runShareItems = (r, sh) => [
+  ...(sh ? shareMenuItems(sh)
+    : r.spaceId ? [{ label: 'Copy link', act: async () => { try { await navigator.clipboard.writeText(shareLink(r.spaceId)); flash('Link copied.', 2500); } catch { flash(shareLink(r.spaceId), 8000); } } }] : []),
+  r.sog && r.recon && (!r.spaceId || sh) && { label: sh ? 'Update share' : 'Share', act: () => shareDialog(r) },
+];
+
+async function localRunTiles(runs, shares = new Map()) {
+  const { deleteRun } = await import('./store.js');
   const tiles = [];
   for (const r of runs) {
     const live = S.runId === r.id && S.state === 'train';
@@ -1002,11 +1021,6 @@ async function localRunTiles(shares = new Map()) {
         flash(`Could not open this run: ${e.message}`, 8000);
       });
     };
-    const openRun = () => restoreSession({
-      url: URL.createObjectURL(r.sog),
-      reconUrl: URL.createObjectURL(new Blob([JSON.stringify(r.recon)], { type: 'application/json' })),
-      localRun: r,
-    });
     const resumeRun = () => {
       S._localRun = r;
       continueLocalRun().catch((e) => {
@@ -1015,26 +1029,16 @@ async function localRunTiles(shares = new Map()) {
       });
     };
     const viewable = !!(r.recon && (r.sog || (r.status === 'finished' && r.state)));
-    // a run that was shared carries the share's management too — rename, the
-    // Community listing, the kill switch — but only when the account that
-    // owns it is signed in here (`shares`, from /splatjs/mine)
     const sh = r.spaceId ? shares.get(String(r.spaceId)) : null;
     tileMenu(b.querySelector('.run-menu'), [
-      viewable && { label: 'View', act: r.sog ? openRun : () => viewFromState(r) },
+      viewable && { label: 'View', act: () => (r.sog ? openRun(r) : viewFromState(r)) },
       (r.sog || retrainable || (r.state && r.recon)) && { label: 'Train', act: () => { S._localRun = r; trainLocalChoice(); } },
-      ...(sh ? shareMenuItems(sh)
-        : r.spaceId ? [{ label: 'Copy link', act: async () => { try { await navigator.clipboard.writeText(shareLink(r.spaceId)); flash('Link copied.', 2500); } catch { flash(shareLink(r.spaceId), 8000); } } }] : []),
-      r.sog && r.recon && (!r.spaceId || sh) && { label: sh ? 'Update share' : 'Share', act: () => shareDialog(r) },
+      ...runShareItems(r, sh),
       { label: 'Delete', danger: true, act: async () => { await deleteRun(r.id); b.remove(); } },
     ]);
     b.addEventListener('click', () => {
-      if (r.sog && r.recon) {
-        restoreSession({
-          url: URL.createObjectURL(r.sog),
-          reconUrl: URL.createObjectURL(new Blob([JSON.stringify(r.recon)], { type: 'application/json' })),
-          localRun: r, // the viewer's Train button reads this
-        });
-      } else if (r.status === 'finished' && r.state && r.recon) {
+      if (r.sog && r.recon) openRun(r);
+      else if (r.status === 'finished' && r.state && r.recon) {
         // finished but never compressed: the viewer reopens from the raw
         // state (Compress there turns it into a sog tile)
         viewFromState(r);
@@ -3430,7 +3434,7 @@ function renderControls() {
     const train = document.createElement('button');
     train.className = 'cbtn accent';
     train.textContent = 'Train';
-    train.title = 'Keep training this model, or train new from the saved photos';
+    train.title = S._localRun.scan ? 'Solve and train the photos of this scan' : 'Keep training this model, or train new from the saved photos';
     train.addEventListener('click', trainLocalChoice);
     c.appendChild(train);
   }
@@ -3457,7 +3461,7 @@ function trainLocalChoice() {
   const trainNew = async () => {
     const src = r && r.recon && r.recon.source;
     if (r && r.ownSrc) {
-      const set = await openCaptureSet();
+      const set = await openCaptureSet(r.scan ? (await listCaptures()).find((c) => c.created === r.scan) : null);
       if (!set) { flash('The photos are no longer stored on this device.', 6000); return; }
       stopTour();
       S.restored = null;
@@ -3484,8 +3488,8 @@ function trainLocalChoice() {
       flash('The photos are no longer stored on this device.', 6000);
     }
   };
-  // nothing to continue (no checkpoint, no result): straight to the fresh solve
-  if (!(r && (r.sog || (r.state && r.recon)))) { trainNew().catch((e) => { console.error(e); }); return; }
+  // nothing to continue (no checkpoint, no result, or only a scan's preview): straight to the fresh solve
+  if (!(r && !r.scan && (r.sog || (r.state && r.recon)))) { trainNew().catch((e) => { console.error(e); }); return; }
   const card = document.createElement('div');
   card.className = 'upcard';
   card.id = 'ltchoice';
@@ -4750,9 +4754,11 @@ async function mountWall() {
   try {
     const { fetchGallery, fetchMine } = await import('./share.js');
     const { whoAmI } = await import('./arrival.js');
-    const [{ items }, captures, myShares, me] = await Promise.all([
+    const { listRuns, previewId } = await import('./store.js');
+    const [{ items }, captures, runs, myShares, me] = await Promise.all([
       fetchGallery({ count: 48 }),   // the API's page cap; the wall shows every listed scene
       listCaptures(),
+      listRuns(),
       hasToken() ? fetchMine().catch(() => []) : Promise.resolve([]),
       hasToken() ? whoAmI().catch(() => null) : Promise.resolve(null),
     ]);
@@ -4760,14 +4766,17 @@ async function mountWall() {
     // the run tiles carry the management of the shares they made, so they
     // need the server's view of those shares (title + privacy) first
     const shareById = new Map((myShares || []).map((s) => [String(s.id), { id: s.id, title: s.title, privacy: s.privacy }]));
-    const runTiles = await localRunTiles(shareById).catch(() => []);
+    const runTiles = await localRunTiles(runs.filter((r) => !r.scan), shareById).catch(() => []);
     // the visitor's own content (capture, runs, shares) lives on its own tab
     const presetIds = presetSpaceIds();
     const own = [];
-    for (const rec of captures) own.push(captureTile(rec));
+    for (const rec of captures) {
+      const run = rec.scan ? runs.find((r) => r.id === previewId(rec.created)) : null;
+      own.push(captureTile(rec, run, run && shareById.get(String(run.spaceId))));
+    }
     for (const t of runTiles) own.push(t);
     // the presets are benchmarks even for the account that owns them
-    const runSpaces = new Set(runTiles.map((t) => t.dataset && t.dataset.spaceId).filter(Boolean));
+    const runSpaces = new Set(own.map((t) => t.dataset && t.dataset.spaceId).filter(Boolean));
     for (const it of (myShares || [])) if (!presetIds.has(String(it.id)) && !runSpaces.has(String(it.id))) own.push(creationTile(it, true, { state: shareById.get(String(it.id)) }));
     if ((!items || !items.length) && !own.length) return;
     const host = $('gallery');

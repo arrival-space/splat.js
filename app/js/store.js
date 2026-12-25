@@ -69,7 +69,7 @@ const tx1 = (d, mode, fn) => new Promise((res, rej) => {
 
 /** rec: { id, name, status: 'training'|'finished', createdAt, updatedAt,
  *  iter, maxIters, splats, psnr, frames, thumb?: Blob, sog?: Blob,
- *  recon?: object } */
+ *  recon?: object, scan?: created of the scan it is the preview of } */
 export async function saveRun(rec) {
   const d = await openDb2();
   await tx1(d, 'readwrite', (s) => s.put(rec));
@@ -108,11 +108,15 @@ export async function deleteRun(id) {
 }
 
 async function pruneRuns() {
-  const all = await listRuns();
+  const all = (await listRuns()).filter((r) => !r.scan);
   for (const r of all.slice(KEEP)) await deleteRun(r.id);
 }
 
+/** the run a live scan's preview is kept as; it goes when the scan goes */
+export const previewId = (created) => `scan_${created}`;
+
 export async function deleteCapture(rec) {
+  if (rec.scan) await deleteRun(previewId(rec.created));
   try {
     const d = await openDb2();
     await new Promise((res, rej) => {

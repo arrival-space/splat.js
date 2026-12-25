@@ -126,6 +126,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     improve() { improved = true; session.trainer.opts.lrDecayFrac = DECAY / iters; session.continueFor(iters - FIRST); },
     improved: () => improved,
     finished: () => session.trainer.iter >= iters,
+    steps: () => session.trainer.iter,
     /** as it is now, for a link to it (share.js): the splat, its cameras and a picture of it */
     async file() {
       const picture = await snapshot(), { recon, frames, trainer } = session;

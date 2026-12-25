@@ -8,7 +8,7 @@
 // This page reads the camera and draws; live_worker.js does the rest.
 import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
-import { saveCapture, loadLastCapture } from './store.js';
+import { saveCapture, loadLastCapture, saveRun, patchRun, previewId } from './store.js';
 import { hasToken, onLogin } from './arrival.js';
 import { qrSvg } from './qr.js';
 import { Guide } from './tips.js';
@@ -61,7 +61,8 @@ let computer = null, kept = null;  // sends to the computer whose QR code was re
 let settled = null;               // resolves the wait in finish()
 let created = 0;                  // when this scan was first kept, its name in the store
 let resting = false;              // the preview is not trained on just now
-let packed = null, link = null;   // the preview as a file: { sog, … }, or on its way · its link { link, spaceId, of: that file, guest: not in an account }
+let packed = null, packing = null, link = null;   // the preview as a file: { sog, … } · one is on its way · its link { link, spaceId, of: that file, guest: not in an account }
+let stored = null;                // the file that is in the store, with the scan
 let linking = false;              // it is on its way to its link
 
 const SAY = {
@@ -165,7 +166,7 @@ function lineUp() {
   dropPictures();
   sent.clear(); cloud.clear();
   begun = busy = turned = everTracked = cameraOn = going = false;
-  state = 'init'; pose = nearest = kept = link = null; created = 0;
+  state = 'init'; pose = nearest = kept = link = stored = null; created = 0;
   segment = lost = found = keyframes = share = left = encoding.n = gaps.length = 0;
   photos = []; views = [];
   guide.clear();
@@ -335,7 +336,7 @@ function paint(now) {
     const at = JSON.stringify([p, innerWidth, innerHeight]);
     if (at !== preview.at) { preview.at = at; preview.look(p); }
     // trained whenever the view stands still, also under a finger, and nothing is made of it
-    resting = !!flown || now - touched < 400 || !$('sharing').hidden || (!!packed && !packed.sog);
+    resting = !!flown || now - touched < 400 || !$('sharing').hidden || !!packing;
     if (!making && !resting && !preview.improved()) preview.improve();
     preview.hold(resting);
     if (!making) sayPhotos();
@@ -402,6 +403,7 @@ function made() {
   if (preview) preview.at = null;   // drawn once more, now that it is done
   if (path && !review) fly();   // turned by hand: not taken away from where somebody looks
   else look();
+  keepPreview();
 }
 
 function openBetter() {
@@ -449,7 +451,7 @@ async function finish() {
   try {   // the first splat, from the scan's own cameras and points
     preview = await startPreview($('first'), { photos: use.map((q) => ({ seen: q.seen, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
       onStep: (step, share) => progress(step, 0.1 + 0.9 * share),
-      onDone: () => { if (making) made(); else { preview.at = null; look(); } },
+      onDone: () => { if (making) made(); else { preview.at = null; look(); keepPreview(); } },
       onLost: () => { preview = null; if (making) made(); else look(); },
     });
     localStorage.setItem('splat.pace', (performance.now() - wait.from) / 1000 / use.length ** GROWS);
@@ -478,7 +480,7 @@ async function scanMore() {
     return;
   } finally { $('more').disabled = false; }
   if (preview) preview.stop();
-  preview = review = path = pose = packed = null;
+  preview = review = path = pose = packed = stored = null;
   flown = 0;
   done = rested = making = false;
   going = true;
@@ -531,6 +533,27 @@ async function keepPhotos() {
     console.error('save', e);
     $('err2').textContent = `This browser does not keep the photos: ${e && e.message}`;
     return false;
+  }
+}
+
+/** The preview into the store, with its scan: a tap on the scan opens it there (app.js). When it is
+ *  made, when it is as sharp as it gets, and before the page is left. */
+async function keepPreview() {
+  const of = preview;
+  if (!of || !saved()) return;
+  await pack(true);
+  if (preview !== of || !packed || packed === stored) return;
+  const { sog, recon, thumbBlob: thumb, stats: { splats, iter } } = packed, file = packed, now = Date.now();
+  try {
+    await saveRun({
+      id: previewId(created), scan: created, name: name(), status: 'finished', createdAt: now, updatedAt: now,
+      iter, maxIters: iter, splats, psnr: null, frames: recon.frames.length, ownSrc: true, sog, thumb, recon: { ...recon, name: name() },
+      spaceId: link && !link.shut ? link.spaceId : null,
+    });
+    stored = file;
+  } catch (e) {
+    console.error('save', e);
+    $('err2').textContent = `This browser does not keep the preview: ${e && e.message}`;
   }
 }
 
@@ -596,32 +619,29 @@ function openShare() {
   $('sh-title').value = name();
   $('sh-err').textContent = '';
   $('sharing').hidden = false;
-  if (packed && !packed.finished && preview && preview.finished()) packed = null;   // it got sharper
   if (preview) preview.hold(true);
-  pack().then(() => { if (packed && packed.sog && !link && !linking) makeLink($('sh-go'), hasToken()); });
+  pack().then(() => { if (packed && !$('sharing').hidden && !link && !linking) makeLink($('sh-go'), hasToken()); });
 }
 
 /** Made before the button can be pressed: signing in opens another tab, and a phone may
  *  take the GPU from a page that is behind one. */
-async function pack() {
-  if (preview && !packed) {
-    const finished = preview.finished();
-    const mine = packed = preview.file();
-    sayShare();
-    try {
-      const file = await mine;
-      if (packed === mine) packed = { ...file, finished };
-    } catch (e) {
+async function pack(latest = false) {
+  const of = preview;
+  if (of && !packing && !(packed && (latest ? packed.stats.iter === of.steps() : packed.finished === of.finished()))) {
+    const finished = of.finished();
+    packing = of.file().then((file) => { if (preview === of) packed = { ...file, finished }; }, (e) => {
       console.error('pack', e);
-      if (packed === mine) { packed = null; $('sh-err').textContent = `Not ready: ${e.message}`; }
-    }
+      if (preview === of) $('sh-err').textContent = `Not ready: ${e.message}`;
+    }).finally(() => { packing = null; });
   }
+  sayShare();
+  await packing;
   sayShare();
 }
 
 function sayShare() {
   if (linking) return;   // the button tells how far it is
-  const go = $('sh-go'), keep = $('sh-keep'), ready = packed && !!packed.sog, mine = link && !link.guest;
+  const go = $('sh-go'), keep = $('sh-keep'), ready = !!packed && !packing, mine = link && !link.guest;
   $('sh-preview').hidden = !preview;
   $('sh-done').hidden = !link;
   $('sh-send').hidden = !navigator.share;
@@ -651,6 +671,7 @@ async function makeLink(go, inAccount) {
     if (scan === created) {   // not started over meanwhile
       link = { ...made, of, title, guest: !inAccount, instead: !!was && was.guest };
       if (was && was.shut && !was.guest) Object.assign(link, { shut: true, link: made.files });
+      if (!link.shut) patchRun(previewId(scan), { name: title, spaceId: link.spaceId });   // there it has the link too
       $('sh-url').value = link.link;
       $('sh-code').innerHTML = qrSvg(link.link);
       $('sh-copy').textContent = 'Copy link';
@@ -803,6 +824,9 @@ $('copy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }
 });
 async function leave() {
+  $('go-away').disabled = true;
+  $('go-away').textContent = 'Saving …';
+  await keepPreview();   // it got sharper since
   if (EMBED) { leaveHandoff(await readHandoff()); return; }
   if (kept) sessionStorage.setItem('splatjs.wall', JSON.stringify({ tab: 'device', y: 0 }));   // where the start page has the scan (app.js)
   location.href = 'index.html';
@@ -811,7 +835,7 @@ $('leave').addEventListener('click', () => {
   if (!photos.length) { leave(); return; }
   const all = saved();
   $('ask-title').textContent = all ? 'Leave the preview?' : 'Leave the scan?';
-  $('lost').textContent = !kept ? 'The scan and its photos are lost.' : all ? `Your scan is saved: ${kept.length} photos, on the start page under This device. Only this preview goes.`
+  $('lost').textContent = !kept ? 'The scan and its photos are lost.' : all ? `Your scan is saved: ${kept.length} photos${stored ? ' and this preview' : ''}, on the start page under This device. ${stored ? 'You can open it there again, but not scan more.' : 'Only this preview goes.'}`
     : `The ${photos.length - kept.length} photos since the preview are lost. The other ${kept.length} stay saved on this device.`;
   $('ask').hidden = false;
 });
