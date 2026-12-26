@@ -559,6 +559,8 @@ body { overflow: hidden; }
 /* one centred group: Start, the quality dropdown to its right at the same
    height, then the gear */
 .startrow { display: flex; justify-content: center; align-items: center; }
+.servrow { display: grid; justify-items: center; gap: 8px; margin-top: 16px; }
+.servrow small { max-width: 34ch; text-align: center; line-height: 1.45; color: var(--dim); }
 .startrow .q-quick { margin-left: 10px; }
 .startrow .setgear { margin-left: 4px; }
 .q-quick {

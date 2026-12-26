@@ -633,7 +633,7 @@ function boot() {
     // card, and Start training lives only there. The visitor's own sets
     // (last capture, own shares) live under the wall's Local tab.
     $('start').appendChild($('gallery'));
-    $('detail-body').append($('set-desc'), $('av-choice'), document.querySelector('.startrow'), $('settings'));
+    $('detail-body').append($('set-desc'), $('av-choice'), document.querySelector('.startrow'), $('serv'), $('settings'));
     $('detail-back').addEventListener('click', detailClose);
     $('detail-x').addEventListener('click', detailClose);
     // no implicit boot set: nothing loads until the visitor picks — the old
@@ -874,7 +874,7 @@ async function openCaptureSet(rec = null) {
   set.avatar = S.avatar;
   set.source = rec.source || { picks: files.length };
   set.origin = `${files.length} frames from ${rec.scan ? 'your scan' : 'your last capture'}, restored from this browser's ` +
-    'own storage. They never left this device.';
+    'own storage.';
   return set;
 }
 
@@ -943,15 +943,18 @@ function captureTile(rec, run = null, sh = null) {
   if (run && run.spaceId) b.dataset.spaceId = run.spaceId;
   const img = Object.assign(new Image(), { src: URL.createObjectURL(rec.files[0].blob), alt: '' });
   b.prepend(img);
+  const remote = rec.scan && !(run && run.full) && { label: 'Full quality on the server', if: () => canSend(rec.created), act: () => toServer(rec, run) };
+  const train = async () => {
+    const set = await openCaptureSet(rec);
+    if (!set) return;
+    set.toServer = remote;
+    open(set);
+    if (!WALL_FIRST) showDetail(set);
+  };
   tileMenu(b.querySelector('.run-menu'), [
     run && { label: 'View', act: () => openRun(run) },
-    { label: run ? 'Train full quality' : 'Train', act: async () => {
-      const set = await openCaptureSet(rec);
-      if (!set) return;
-      open(set);
-      if (!WALL_FIRST) showDetail(set);
-    } },
-    rec.scan && !(run && run.full) && { label: 'Full quality on the server', if: () => canSend(rec.created), act: () => toServer(rec, run) },
+    { label: run ? 'Train full quality' : 'Train', act: train },
+    remote,
     ...(run ? runShareItems(run, sh) : []),
     { label: 'Share photos', act: () => shareCapture(rec) },
     { label: 'Delete', danger: true, act: async () => {
@@ -962,11 +965,7 @@ function captureTile(rec, run = null, sh = null) {
   ]);
   b.addEventListener('click', async () => {
     if (S.picking) { S.pending = await openCaptureSet(rec); paintCard(S.pending); return; }
-    if (run) { openRun(run); return; }
-    const set = await openCaptureSet(rec);
-    if (!set) return;
-    open(set);
-    if (!WALL_FIRST) showDetail(set);
+    if (run) openRun(run); else train();
   });
   return b;
 }
@@ -4446,6 +4445,15 @@ function showDetail(setOrPreset) {
     $('set-avatar').checked = own && !!S.avatarWanted;
     if (!own) S.avatarWanted = false;
   }
+  // a scan can go to the server instead: it shows how that goes on its tile
+  const remote = setOrPreset && setOrPreset.toServer;
+  $('serv').hidden = true;
+  if (remote) lookForServer().then(() => { if (S.detailFacts === facts) $('serv').hidden = !remote.if(); });
+  $('btn-server').onclick = () => {
+    sessionStorage.setItem(WALL_KEY, JSON.stringify({ tab: 'device', y: 0 }));
+    detailClose();
+    remote.act();
+  };
   setStartStyle(!(setOrPreset && setOrPreset.spaceId));
   if (setOrPreset && setOrPreset.spaceId) {
     // a trained model of this benchmark is shared — View opens it, and the
