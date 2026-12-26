@@ -110,12 +110,9 @@ export function ownSet(files, urls) {
   return {
     id: '__own', name: 'Your photos',
     kind: 'Your own photos',
-    origin: `${n} photos, read straight off your machine. Nothing is uploaded — they are ` +
-            'decoded in this tab and go no further.',
     links: [],
     files, urls, count: n,
     blurb: '',
-    approx: n <= 20 ? '~3 min' : n <= 60 ? '~6 min' : '~10 min',
   };
 }
 

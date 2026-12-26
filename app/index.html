@@ -76,39 +76,17 @@
 
     <p class="setdesc" id="set-desc" hidden></p>
 
-    <!-- the avatar route: decided HERE, on the start-training card, next to the
-         other settings — not minutes earlier when the video was read (the user,
-         2026-09-18). Ticking it cuts the person out of every frame first. -->
-    <label class="av-choice" id="av-choice" hidden title="Cuts the person out of every frame before training, keeps the room in the solve, isolates the person afterwards and rigs the result. Your own captures only.">
-      <input type="checkbox" id="set-avatar">
-      <span>This is a person — make an avatar
-        <small>An orbit at arm's length, arms slightly out. The person is cut out of every frame before training; afterwards the splat is isolated, fitted to a body model and can go on your arrival.space account.</small>
-      </span>
-    </label>
-
     <div class="startrow">
-      <button class="btn btn-accent big btn-cta" id="btn-go">Start training</button>
-      <select class="q-quick" id="q-quick" title="Training quality — Draft is quick and light, Showcase trains long at the largest splat budget. The gear holds every knob.">
-        <option value="draft">Draft</option>
-        <option value="standard">Standard</option>
-        <option value="high">High</option>
-        <option value="showcase">Showcase</option>
-        <option value="custom" hidden>Custom</option>
-      </select>
-      <button class="iconbtn setgear" id="btn-settings" aria-expanded="false" title="Training settings" aria-label="Training settings"><svg viewBox="0 0 24 24" class="gear" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg><span class="chev">&#8250;</span></button>
-    </div>
-    <div class="servrow" id="serv" hidden>
-      <button class="btn btn-outline" id="btn-server">Train on the server</button>
-      <small>Sends the photos to a computer that makes the splat in a few minutes, then deletes them</small>
+      <button class="traincard first" id="btn-go"><svg class="scan" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8a1.5 1.5 0 0 1 1.5 1.5v15A1.5 1.5 0 0 1 16 21H8a1.5 1.5 0 0 1-1.5-1.5v-15A1.5 1.5 0 0 1 8 3zM11 18h2"/></svg><svg class="noscan" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 4h15A1.5 1.5 0 0 1 21 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4zM12 16v4M8 20h8"/></svg><b>Train on this <span class="scan">phone</span><span class="noscan">device</span></b><small id="go-says">Keep the page open</small></button>
+      <button class="traincard" id="btn-server" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v6H4zM4 13h16v6H4zM7.5 8h.01M7.5 16h.01M11 8h5M11 16h5"/></svg><b>Train on the server</b><small>A few minutes, and you can close the page. Your photos are deleted there afterwards</small></button>
+      <button class="setlink" id="btn-settings" aria-expanded="false">Settings</button>
     </div>
 
     <div class="settings" id="settings" hidden>
       <div class="setrow setrow-range" id="row-count" hidden title="How many of the set's images to use. More images, longer solve — pair matching grows with the square of the count."><label for="set-count">Images</label>
         <input id="set-count" type="range" min="2" step="1" value="42">
         <button class="countv" id="set-count-v" title="Use every image">42 / 251</button></div>
-      <!-- the quality macro lives in the dropdown beside Start; this row stays
-           in the DOM (the two selects mirror each other) but is not shown -->
-      <div class="setrow" hidden title="One knob for the rows below. Draft is quick and light, Showcase trains long at the largest splat budget. Editing a row below shows Custom."><label for="set-q">Quality</label>
+      <div class="setrow" title="One knob for the rows below. Draft is quick and light, Showcase trains long at the largest splat budget. Editing a row below shows Custom."><label for="set-q">Quality</label>
         <select id="set-q">
           <option value="draft">Draft</option>
           <option value="standard">Standard</option>
@@ -178,7 +156,14 @@
           <option value="40000">40,000</option>
           <option value="100000">100,000</option>
         </select></div>
-      <div class="setgroup av-only" title="These rows apply to avatar runs only (the box on the video card). All off (the default) solves and trains like a scene run; each row adds one avatar specific.">Avatar</div>
+      <!-- the avatar route: ticking it cuts the person out of every frame first -->
+      <label class="av-choice" id="av-choice" hidden title="Cuts the person out of every frame before training, keeps the room in the solve, isolates the person afterwards and rigs the result. Your own captures only.">
+        <input type="checkbox" id="set-avatar">
+        <span>This is a person: make an avatar
+          <small>For photos taken all around somebody, at arm's length, their arms slightly out.</small>
+        </span>
+      </label>
+      <div class="setgroup av-only" title="These rows apply to avatar runs only (the box above). All off (the default) solves and trains like a scene run; each row adds one avatar specific.">Avatar</div>
       <div class="setrow av-only" title="Avatar runs only. Evaluates the colour harmonics on the horizontal part of the view direction: an orbit never looks down at a person, so the vertical colour variation is unconstrained and shows as blotches from above. Off = full harmonics."><label for="set-shup">Horizontal SH</label>
         <select id="set-shup">
           <option value="0" selected>Off</option>
@@ -220,7 +205,6 @@
 
   <div class="card-start" id="detail" hidden>
     <button class="card-back" id="detail-back" aria-label="Back">&#8249;</button>
-    <button class="card-x" id="detail-x" aria-label="Close">&times;</button>
     <img class="detail-hero" id="detail-hero" alt="" hidden><div class="detail-stats" id="detail-stats" hidden></div>
     <div id="detail-body"></div>
   </div>

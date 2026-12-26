@@ -209,9 +209,6 @@ function loadSettings() {
 }
 function saveSettings() {
   try { localStorage.setItem('splatjs_settings', JSON.stringify(S.settings)); } catch { /* private mode */ }
-  // the quick quality dropdown next to Start mirrors every change
-  const q = $('q-quick');
-  if (q) q.value = qualityOf(S.settings);
 }
 
 // quality macros: the one-knob row that drives the individual rows below it.
@@ -413,7 +410,6 @@ function boot() {
     $('set-iters').value = st.iters ? String(st.iters) : '';
     $('set-splats').value = st.splats ? String(st.splats) : '';
     $('set-q').value = qualityOf(st);
-    $('q-quick').value = qualityOf(st);   // the dropdown next to Start
     // LOD levels only make sense from 1M splats up
     const lodOk = st.splats >= 1000000;
     $('set-lod').disabled = !lodOk;
@@ -421,21 +417,17 @@ function boot() {
     $('set-mcmc').value = st.mcmc === '0' ? '0' : '';
   };
   showSettings();
-  // the quality knob exists twice — full row in the gear panel, quick
-  // dropdown beside Start — one handler, either element
-  const pickQuality = (v) => {
-    const m = qualityMacros()[v];
+  $('set-q').addEventListener('change', () => {
+    const m = qualityMacros()[$('set-q').value];
     if (!m) return;           // Custom is a display state, not a choice
     Object.assign(st, m);
     showSettings();
     saveSettings();
-  };
-  $('set-q').addEventListener('change', () => pickQuality($('set-q').value));
-  $('q-quick').addEventListener('change', () => pickQuality($('q-quick').value));
+  });
   $('btn-settings').addEventListener('click', () => {
     const open = $('settings').hidden;
     if (open) showSettings();   // the rows depend on the loaded set (avatar or not, its picture size) — rebuilt on every open
-    // the gear lives on whichever card is showing — start page or detail
+    // the panel lives on whichever card is showing — start page or detail
     const card = $('detail').hidden ? $('start') : $('detail');
     if (open && matchMedia('(min-width: 641px)').matches) {
       // pin the card's top edge: the panel extends DOWNWARD only, and the
@@ -472,7 +464,7 @@ function boot() {
   for (const id of ['set-res', 'set-feat', 'set-solve', 'set-buf', 'set-sh', 'set-iters', 'set-splats', 'set-lod', 'set-mcmc', 'set-shup', ...AV_KEYS.map((k) => 'set-av-' + k)]) {
     const el = $(id); if (el) el.addEventListener('change', readSettings);
   }
-  // the avatar route: the box on the start card. It is a property of THIS run,
+  // the avatar route: the box in the panel. It is a property of THIS run,
   // not a persisted setting — the Avatar settings group follows it at once so
   // the knobs are there to adjust before Start training.
   $('set-avatar').addEventListener('change', (e) => {
@@ -634,9 +626,8 @@ function boot() {
     // card, and Start training lives only there. The visitor's own sets
     // (last capture, own shares) live under the wall's Local tab.
     $('start').appendChild($('gallery'));
-    $('detail-body').append($('set-desc'), $('av-choice'), document.querySelector('.startrow'), $('serv'), $('settings'));
+    $('detail-body').append($('set-desc'), document.querySelector('.startrow'), $('settings'));
     $('detail-back').addEventListener('click', detailClose);
-    $('detail-x').addEventListener('click', detailClose);
     // no implicit boot set: nothing loads until the visitor picks — the old
     // truck default sat invisibly behind the start card and leaked into
     // Back navigation ("why is the truck loaded?")
@@ -874,8 +865,7 @@ async function openCaptureSet(rec = null) {
   set.video = rec.kind === 'video';
   set.avatar = S.avatar;
   set.source = rec.source || { picks: files.length };
-  set.origin = `${files.length} frames from ${rec.scan ? 'your scan' : 'your last capture'}, restored from this browser's ` +
-    'own storage.';
+  if (rec.created) set.title = `${rec.scan ? 'Scan' : set.video ? 'Video' : 'Photos'}, ${new Date(rec.created).toLocaleDateString([], { month: 'long', day: 'numeric' })}`;
   return set;
 }
 
@@ -1196,7 +1186,8 @@ function paintCard(preset) {
   const links = (preset.links || [])
     .map((l) => `<a href="${l.url}" target="_blank" rel="noopener">${l.label}</a>`).join(' · ');
   const cnt = preset.useCount || preset.count;
-  $('set-desc').innerHTML = `<b>${preset.name}</b> — ${preset.origin}` +
+  // the visitor's own need no introduction
+  $('set-desc').innerHTML = preset.files ? `<b class="name">${esc(preset.title || preset.name)}</b>${preset.files.length} photos` : `<b>${preset.name}</b> — ${preset.origin}` +
     (links ? ` ${links}` : '') +
     `<span class="approx">${approxFor(preset, cnt)} on a fast GPU</span>`;
   $('set-desc').hidden = false;
@@ -1209,7 +1200,6 @@ function paintCard(preset) {
     $('set-count').value = cnt;
     $('set-count-v').textContent = `${cnt} / ${mx}`;
   }
-  $('btn-go').textContent = 'Start training';
 }
 
 /** re-cut the photo list to the chosen count (only while on the start card
@@ -1232,7 +1222,6 @@ function closePicker() {
   S.picking = false; S.pending = null;
   $('start').hidden = true;
   $('card-x').hidden = true;
-  $('btn-go').textContent = 'Start training';
 }
 
 /** EXIF DateTimeOriginal (ms since epoch) from a JPEG's APP1 block — null
@@ -1453,11 +1442,9 @@ async function useOwnVideo(file) {
       ...(S.avatar ? { avatar: S.avatar } : {}),
     });
     const set = ownSet(frames, S.ownUrls);
-    set.kind = 'Your video';
+    set.kind = set.title = 'Your video';
     set.video = true;   // sequential frames: the solver's neighbour gate applies (VIDEO_GATES)
     set.source = S.avatarSource;   // the avatar manifest is built from this, if one is asked for
-    set.origin = `${frames.length} sharp frames picked from your ${Math.round(duration)}s video, ` +
-      'right here in this tab. Blurred moments lost to their sharper neighbours.';
     open(set);
     showDetail(set);   // Start training lives on the detail card (the photo path does the same)
   } catch (e) {
@@ -1741,7 +1728,7 @@ async function open(preset, autostart = false) {
   S._viewKey = '';
   document.getElementById('cv-model')?.remove();
   gpuCanvas = null;
-  setStartStyle(true);
+  $('btn-go').classList.add('first');
   $('btn-go').disabled = !!S.noGpu;
   $('btn-settings').disabled = false;
   $('card-x').hidden = true;
@@ -2618,7 +2605,8 @@ function onMetrics(m) {
   S.iter = m.iter;
   S.splats = m.splats;
   S.itersPerSec = m.itersPerSec;
-  if (run && Math.floor(4 * m.iter / S.maxIters) > run.quarter) { run.quarter++; runSays('progress', { share: run.quarter / 4, splats: m.splats }); }
+  const quarter = Math.floor(4 * m.iter / S.maxIters);
+  if (run && quarter > run.quarter) { run.quarter = quarter; runSays('progress', { share: quarter / 4, splats: m.splats }); }
   // local library: keep the run record roughly current (survives a closed tab)
   if (S.runId && (!S._runSaveT || performance.now() - S._runSaveT > 20000)) {
     S._runSaveT = performance.now();
@@ -4410,18 +4398,6 @@ async function restoreShared(spaceId) {
   }
 }
 
-/** Viewing is the detail card's primary action when a trained model exists;
- *  Start training steps back to the outline style there. Cards without a
- *  View button keep Start as the accent. */
-function setStartStyle(primary) {
-  const b = $('btn-go');
-  b.classList.toggle('btn-accent', primary);
-  b.classList.toggle('btn-cta', primary);
-  b.classList.toggle('big', primary);
-  b.classList.toggle('btn-outline', !primary);
-  b.textContent = primary ? 'Start training' : 'Train locally';
-}
-
 /** The stat strip under the detail hero. Before a run starts it describes
  *  the INPUT — how many photographs, at what resolution — plus at most the
  *  train PSNR of the published model. Facts live in S.detailFacts and the
@@ -4451,34 +4427,33 @@ function showDetail(setOrPreset) {
   if (src) hero.src = src;
   // input facts: the count is known; the resolution reads off the hero
   // photograph once it decodes (the same image the card displays anyway)
-  const facts = S.detailFacts = { frames: (S.photos && S.photos.length) || 0 };
+  const own = !!(setOrPreset && setOrPreset.files);
+  const facts = S.detailFacts = own ? {} : { frames: (S.photos && S.photos.length) || 0 };
   paintDetailStats();
   if (src) {
     hero.onload = () => {
       if (S.detailFacts !== facts || !hero.naturalWidth) return;
-      facts.res = `${hero.naturalWidth} × ${hero.naturalHeight}`;
+      if (!own) facts.res = `${hero.naturalWidth} × ${hero.naturalHeight}`;
       S.setMaxDim = Math.max(hero.naturalWidth, hero.naturalHeight);   // the Training resolution rows are built from this
       paintDetailStats();
     };
   }
   // the avatar route is offered on own captures only: the matte reads the
   // frames themselves, and a benchmark set of a truck is not a person
-  {
-    const own = !!(setOrPreset && Array.isArray(setOrPreset.files) && setOrPreset.files.length >= 2 && !setOrPreset.spaceId);
-    $('av-choice').hidden = !own;
-    $('set-avatar').checked = own && !!S.avatarWanted;
-    if (!own) S.avatarWanted = false;
-  }
+  $('av-choice').hidden = !own;
+  if (!own) S.avatarWanted = false;
+  $('set-avatar').checked = !!S.avatarWanted;
+  $('go-says').textContent = `Keep the page open${own ? '. Your photos stay here' : ''}`;
   // a scan can go to the server instead: it shows how that goes on its tile
   const remote = setOrPreset && setOrPreset.toServer;
-  $('serv').hidden = true;
-  if (remote) lookForServer().then(() => { if (S.detailFacts === facts) $('serv').hidden = !remote.if(); });
+  $('btn-server').hidden = true;
+  if (remote) lookForServer().then(() => { if (S.detailFacts === facts) $('btn-server').hidden = !remote.if(); });
   $('btn-server').onclick = () => {
     sessionStorage.setItem(WALL_KEY, JSON.stringify({ tab: 'device', y: 0 }));
     detailClose();
     remote.act();
   };
-  setStartStyle(!(setOrPreset && setOrPreset.spaceId));
+  $('btn-go').classList.toggle('first', !(setOrPreset && setOrPreset.spaceId));   // or View is
   if (setOrPreset && setOrPreset.spaceId) {
     // a trained model of this benchmark is shared — View opens it, and the
     // published model's train PSNR joins the input facts once resolved
@@ -4939,11 +4914,11 @@ function trainFromShare() {
   vp.lock = null; vp.pose = null; vp.scene = null; S.scene = null;
   renderControls();
   buildStrip(true);   // the card covers the strip — thumbs wait for the run
-  $('set-desc').innerHTML = `<b>${esc(name)}</b> — ${S.photos.length} photographs from this creation, ready to train. The gear holds quality settings.`;
+  $('set-desc').innerHTML = `<b class="name">${esc(name)}</b>${S.photos.length} photos`;
   $('set-desc').hidden = false;
-  setStartStyle(true);
+  $('btn-go').classList.add('first');
   $('btn-go').disabled = !!S.noGpu;
-  $('btn-settings').disabled = false;   // open() normally arms the gear — this path skips it
+  $('btn-settings').disabled = false;   // open() normally does this — this path skips it
   if (WALL_FIRST) {
     $('start').hidden = false;
   } else {
@@ -4956,7 +4931,7 @@ function trainFromShare() {
     $('detail').hidden = false;
   }
   bmp(S.photos[0].url);
-  flash('Photographs loaded — press Start training.', 6000);
+  flash('Photographs loaded.', 6000);
 }
 
 /** The error map needs pixels of the render: the frame's exact camera, at training

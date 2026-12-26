@@ -36,10 +36,12 @@ test('a training from its start to its end', async ({ page }) => {
   await startCaptureRun(page);
   await expect.poll(() => named(got, 'train_done').length, { timeout: 120_000 }).toBe(1);
   const run = got.filter((e) => e.name.startsWith('train_'));
-  expect(run.map((e) => e.name.slice(6))).toEqual(['start', 'solved', 'progress', 'progress', 'progress', 'progress', 'done']);
+  const progress = run.filter((e) => e.name === 'train_progress');   // four, or fewer where the training is that fast
+  expect(run.map((e) => e.name.slice(6))).toEqual(['start', 'solved', ...progress.map(() => 'progress'), 'done']);
+  expect(progress.at(-1).data.share).toBe(1);
   expect(new Set(run.map((e) => e.data.run)).size).toBe(1);
   expect(run[1].data.placed).toBe(12);
-  expect(run[6].data.splats).toBeGreaterThan(1000);
+  expect(run.at(-1).data.splats).toBeGreaterThan(1000);
 });
 
 test('elsewhere nothing is sent', async ({ page }) => {

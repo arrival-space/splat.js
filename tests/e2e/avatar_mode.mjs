@@ -40,7 +40,7 @@ await page.screenshot({ path: `${OUT}_detail.png` });
 log('detail card: ' + (await page.textContent('#detail').catch(() => '')).replace(/\s+/g, ' ').slice(0, 160));
 // the avatar route is chosen HERE since 2026-09-18: the box on the start-training
 // card, with the matte and the "is this the person?" checkpoint after Start training
-if (!NOAVATAR) { await page.waitForSelector('#set-avatar', { timeout: 60000 }); await page.check('#set-avatar'); log('avatar box ticked on the start card'); }
+if (!NOAVATAR) { await page.waitForSelector('#detail:not([hidden])', { timeout: 60000 }); await page.click('#btn-settings'); await page.check('#set-avatar'); log('avatar box ticked in the settings'); }
 if (opt('dumpframes', '')) {   // --dumpframes=dir: save the picked frames as JPEGs (a COLMAP reference solve needs the same pictures)
   const { mkdirSync } = await import('node:fs'); const dir = opt('dumpframes'); mkdirSync(dir, { recursive: true });
   await page.exposeFunction('__saveFrame', (name, b64) => writeFileSync(`${dir}/${name}`, Buffer.from(b64, 'base64')));

@@ -35,7 +35,7 @@ step: the whole pipeline is vanilla ES modules on WebGPU, running in a tab.
 
 Drop 20 to 200 overlapping photos of one place into the app, or a video, or
 capture straight from the device camera, or start from one of the bundled
-test sets. The gear next to **Start training** holds one-knob presets
+test sets. **Settings** on the training screen holds one-knob presets
 (*Draft* for a fast first look, *Showcase* for a long high-detail run) and the
 knobs they drive: resolution, spherical harmonics, splat budget, cycles,
 optimizer. The splat budget sizes itself from the cycle budget and the device.
