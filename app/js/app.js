@@ -3470,6 +3470,7 @@ function renderControls() {
         flash(`Could not hand it back: ${e.message}`, 8000);
       }
     });
+    if (cleanable()) c.appendChild(cleanButton());
     c.appendChild(put);
     return;
   }
@@ -3510,6 +3511,7 @@ function renderControls() {
     train.addEventListener('click', trainLocalChoice);
     c.appendChild(train);
   }
+  if (cleanable()) c.appendChild(cleanButton());
   c.appendChild(buildExport());
   if (S.restored && !S._localRun) {
     const more = document.createElement('button');   // the rest, for who came by a link (app.css)
@@ -3520,6 +3522,67 @@ function renderControls() {
     more.addEventListener('click', () => c.classList.toggle('all'));
     c.appendChild(more);
   }
+}
+
+// ── clean up: delete what does not belong (clean.js) ─────────────────────────
+/** a splat of this device's library, which keeps it */
+const cleanable = () => !S.avatar && (S.restored ? S._localRun && S._localRun.sog && S._localRun.recon : S.runId);
+let cleaning = null;
+
+function cleanButton() {
+  const b = document.createElement('button');
+  b.className = 'cbtn';
+  b.textContent = 'Clean up';
+  b.title = 'Delete splats that do not belong';
+  b.addEventListener('click', () => cleanRun().catch((e) => {
+    console.error(e);
+    flash(`Clean up did not work: ${e.message}`, 8000);
+  }));
+  return b;
+}
+
+/** The run's splat with the tools over it, then the run as it is afterwards. What it was before the
+ *  first deletion stays in its record, so everything can come back, also another day. */
+async function cleanRun() {
+  if (cleaning) return;
+  stopTour();
+  if (S.atFrame >= 0) leaveFrame();
+  if (!S.restored) await getSogBlob();
+  const id = S.restored ? S._localRun.id : S.runId;
+  const { listRuns, patchRun } = await import('./store.js');
+  const run = (await listRuns()).find((r) => r.id === id);
+  if (!run || !run.sog) throw new Error('this splat is not stored on this device');
+  const { cleanUp } = await import('./clean.js');
+  const was = S.session, wasCanvas = gpuCanvas, html = document.documentElement;
+  const canvas = Object.assign(document.createElement('canvas'), { id: 'cv-model' });
+  let view = null, made = null;
+  wasCanvas.hidden = true;
+  $('stage').insertBefore(canvas, $('cv'));
+  html.classList.add('cleaning');
+  vp.dirty = true;
+  flash('Opening …', 60000);
+  cleaning = cleanUp({
+    ...(run.clean || { sog: run.sog }), vp, stage: $('stage'), canvas, radius: run.recon.sceneRadius || 10,
+    onView: (v) => { S.session = view = v; gpuCanvas = canvas; S._viewKey = ''; S.flash = null; },
+  });
+  try { made = await cleaning; } finally {
+    cleaning = null;
+    html.classList.remove('cleaning');
+    if (view) view.dispose();
+    canvas.remove();
+    wasCanvas.hidden = false;
+    S.session = was; gpuCanvas = wasCanvas; S._viewKey = '';
+  }
+  if (!made) return;
+  // a shared splat is not this one any more: Share offers to update it
+  const sourceSpace = run.spaceId || run.sourceSpace;
+  const now = { sog: made.sog, splats: made.n, recon: { ...run.recon, splats: made.n }, clean: made.marks && { sog: (run.clean || run).sog, marks: made.marks }, sourceSpace, spaceId: null, link: null };
+  await patchRun(id, now);
+  was.dispose();
+  S.gen++;
+  S.share = null;
+  await openRun({ ...run, ...now });
+  S.sogBlob = made.sog;
 }
 
 /** a phone is walked with: the scan that shows what it has seen (live.html) */
@@ -3836,7 +3899,7 @@ async function compressSog(gen) {
         await patchRun(S.runId, {
           sog: blob, recon: buildReconJson(S), splats: S.splats,
           psnr: S.psnrHold ?? S.psnrTrain ?? null,
-          state: null, ckptAt: null,
+          state: null, ckptAt: null, clean: null,
         });
       } catch (e) { console.warn('local save failed', e); }
     }
@@ -4486,6 +4549,7 @@ function showDetail(setOrPreset) {
 // instead of navigating away — history walks the same steps the visitor sees
 addEventListener('popstate', () => {
   if (!$('about').hidden) { $('about').hidden = true; return; }
+  if (cleaning) { history.pushState({ sj: 'viewer' }, ''); cleaning.end(); return; }   // Back is Done
   if (S._viewerOpen) { closeViewerToHome(); return; }
   if (!$('detail').hidden) { closeDetailCard(); return; }
   // back during a running solve/training: leave the same way the header
@@ -5834,13 +5898,12 @@ function renderAboutGpu() {
   const btn = $('about-gpu-copy');
   if (!btn.dataset.wired) {
     btn.dataset.wired = '1';
-    // an icon button: the copied state shows as colour + title, not text
     btn.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(buildGpuReport());
-        btn.dataset.done = '1'; btn.title = 'Copied ✓';
-      } catch { btn.title = 'Copy failed'; }
-      setTimeout(() => { btn.dataset.done = ''; btn.title = 'Copy GPU report'; }, 1600);
+        btn.textContent = 'Copied';
+      } catch { btn.textContent = 'Copy failed'; }
+      setTimeout(() => { btn.textContent = 'Copy the report'; }, 1600);
     });
   }
 }

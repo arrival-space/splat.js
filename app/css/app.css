@@ -478,24 +478,28 @@ body { overflow: hidden; }
 .about[hidden] { display: none; }
 
 .about-card {
-  position: relative; width: min(560px, 100%);
-  padding: 34px 34px 26px;
+  position: relative; width: min(500px, 100%); max-height: 100%; overflow-y: auto;
+  padding: 30px 30px 22px;
   background: var(--panel); border: 1px solid var(--line-2); border-radius: 16px;
   box-shadow: var(--shadow);
 }
 .about-card h2 { font: 700 26px/1.15 var(--display); letter-spacing: -.02em; margin: 6px 0 14px; }
 .about-card p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
-.about-card code {
-  font: 400 12.5px var(--mono); color: var(--paper);
-  background: var(--panel-2); padding: 1px 5px; border-radius: 4px;
+.about-steps { display: grid; gap: 16px; margin: 22px 0; padding: 0; list-style: none; }
+.about-steps li { display: grid; grid-template-columns: 42px 1fr; gap: 14px; align-items: center; font-size: 13.5px; line-height: 1.45; color: var(--muted); }
+.about-steps svg {
+  width: 42px; height: 42px; padding: 10px; border-radius: 13px; background: var(--accent-14); color: var(--accent);
+  fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
 }
-
-.about-note {
-  margin: 18px 0 20px; padding: 13px 15px;
-  border: 1px solid var(--accent-30); border-radius: 12px; background: var(--accent-14);
-}
-.about-note b { display: block; font: 600 13.5px var(--ui); color: var(--accent); }
-.about-note span { display: block; margin-top: 3px; font-size: 13px; color: var(--muted); line-height: 1.55; }
+.about-steps b { display: block; font-weight: 600; font-size: 15px; color: var(--paper); }
+/* what is there to be read, by those who want to */
+.about-more { border-top: 1px solid var(--line); font-size: 13px; line-height: 1.5; color: var(--muted); }
+.about-more summary { display: flex; align-items: center; gap: 12px; padding: 14px 0; font-size: 14px; color: var(--paper); cursor: pointer; list-style: none; }
+.about-more summary::-webkit-details-marker { display: none; }
+.about-more summary::after { content: '›'; margin-left: auto; font-size: 20px; line-height: 1; color: var(--muted); transition: transform .16s ease; }
+.about-more[open] summary::after { transform: rotate(90deg); }
+.about-more ul { display: grid; gap: 10px; margin: 0 0 18px; padding: 0; list-style: none; }
+.about-more li b { font-weight: 600; color: var(--paper); }
 
 .about-foot {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
@@ -512,20 +516,11 @@ body { overflow: hidden; }
   .about-ver { flex-basis: 100%; margin-left: 0; }
 }
 
-/* the GPU line: the same facts as the Details sheet's GPU tab, where a
-   visitor reporting a slow or failing device finds them first */
-.about-gpu {
-  margin: 0 0 18px; padding: 10px 15px 12px;
-  border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2);
-  font: 400 12.5px var(--mono); color: var(--muted); line-height: 1.5;
-}
-.about-gpu[hidden] { display: none; }
-.about-gpu-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 2px; }
-.about-gpu b { font: 600 12px var(--ui); color: var(--paper); letter-spacing: .02em; }
-.about-gpu span { display: block; overflow-wrap: anywhere; }
-.about-gpu .iconbtn { width: 32px; height: 32px; color: var(--muted); background: none; border: 0; backdrop-filter: none; }
-.about-gpu .iconbtn:hover { color: var(--accent); }
-.about-gpu .iconbtn[data-done="1"] { color: var(--accent); }
+/* the same facts as the Details sheet's GPU tab, where a visitor reporting a slow or failing device finds them */
+.about-gpu { font-family: var(--mono); font-size: 12px; }
+.about-gpu summary { font-family: var(--ui); }
+.about-gpu > span { display: block; overflow-wrap: anywhere; }
+.about-gpu .linkish { margin: 10px 0 16px; font: 400 13px var(--ui); }
 .about-foot a:hover { color: #5ee7d6; }
 
 /* run-length hint on the start card */
@@ -1186,3 +1181,42 @@ a.cbtn { text-decoration: none; }
 .av-sheet .vid-head b { font: 600 20px var(--ui); }
 .stage .av-sheet canvas { position: static; inset: auto; height: auto; }   /* the stage's own canvases are absolute */
 .av-sheet .prep-cut { height: min(320px, 42vh); }
+
+/* clean up (js/clean.js): the tools over the splat, and nothing else of the app */
+.cleaning .controls, .cleaning .strip, .cleaning .hud, .cleaning .bar, .cleaning .dock { display: none !important; }
+.cleaning body { grid-template-rows: 0 auto minmax(0, 1fr) auto; }
+.cleaning .stage canvas[hidden] { display: none; }
+.cl-over { z-index: 4; touch-action: none; cursor: crosshair; }
+.clean { position: absolute; inset: 0; z-index: 5; pointer-events: none; font: 400 14px var(--ui); -webkit-tap-highlight-color: transparent; }
+.clean header {
+  display: flex; align-items: center; gap: 8px; pointer-events: auto;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px; background: rgba(10, 13, 13, .8); backdrop-filter: blur(8px);
+}
+.clean header b { flex: 1; text-align: center; font: 600 16px var(--ui); color: var(--paper); padding-right: 4px; }
+.clean .iconbtn { width: 38px; height: 38px; }
+.clean svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.cl-panel {
+  position: absolute; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+  width: min(420px, calc(100% - 24px)); display: grid; gap: 10px; padding: 12px; pointer-events: auto;
+  border: 1px solid var(--line-2); border-radius: 20px; background: rgba(14, 17, 18, .9); backdrop-filter: blur(12px);
+}
+.cl-tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.cl-tools button {
+  display: grid; justify-items: center; gap: 4px; padding: 9px 0 7px; border-radius: 13px;
+  background: var(--panel-2); color: var(--muted); font-size: 13px;
+}
+.cl-row { display: flex; gap: 8px; align-items: center; }
+.cl-seg { display: flex; margin-right: auto; padding: 3px; border-radius: var(--pill); background: var(--panel-2); }
+.cl-seg button, .cl-chip { padding: 7px 13px; border-radius: var(--pill); color: var(--muted); font-size: 13px; }
+.cl-chip { padding: 10px 13px; background: var(--panel-2); }
+.cl-tools .on, .cl-seg .on, .cl-chip.on { background: var(--accent-14); color: var(--accent); }
+.cl-size { display: flex; align-items: center; gap: 10px; }
+.cl-size input { flex: 1; min-width: 0; height: 24px; accent-color: var(--accent); }
+.cl-size i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.cl-size i:last-child { width: 18px; height: 18px; }
+.cl-n { margin: 0; text-align: center; color: var(--muted); font-size: 13px; }
+.cl-row > .btn { flex: 1; }
+.cl-del { background: #d5493f; color: #fff; }
+.cl-more { justify-content: center; }
+.cl-more button { padding: 6px 12px; color: var(--paper); font-size: 13px; }
+.clean button:disabled { opacity: .35; pointer-events: none; }

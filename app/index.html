@@ -243,36 +243,27 @@
   <div class="about-card">
     <button class="card-x" id="about-x" aria-label="Close">&times;</button>
     <p class="eyebrow">Splat.js</p>
-    <h2>Gaussian splat training, in a browser tab</h2>
-    <p>Give it overlapping photographs of a place and the whole pipeline runs here:
-       landmarks are found and matched across the photos, the camera positions are
-       solved for, those points become Gaussian splats, and the splats are trained
-       against your photographs until the render matches them. What comes out is a
-       standard <code>.ply</code> that opens in any splat viewer.</p>
-    <div class="about-note">
-      <b>Nothing is uploaded unless you ask for it.</b>
-      <span>No server, no cloud, no queue: your photographs are decoded in this page,
-        solved and trained on your own GPU, and never leave your machine. No account
-        is needed for any of that. Publishing sends the finished model, not your photographs, unless you tick
-        the box that includes them. If you scan with your phone and solve on your
-        computer, the photographs pass our server on the way, encrypted: it cannot read
-        them and keeps nothing. And if you choose <i>Full quality on the server</i> for a
-        scan, its photographs go to a computer that trains it for you, and are deleted
-        there once you have the splat, or after two days. We count visits, trainings and
-        errors to make this better: without cookies, names or addresses.</span>
-    </div>
-    <div class="about-gpu" id="about-gpu" hidden>
-      <div class="about-gpu-head">
-        <b>Device Info</b>
-        <button class="iconbtn" id="about-gpu-copy" type="button" title="Copy GPU report" aria-label="Copy GPU report">
-          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="9" y="9" width="11" height="11" rx="2"/>
-            <path d="M5 15V6a2 2 0 0 1 2-2h9"/>
-          </svg>
-        </button>
-      </div>
+    <h2>Photos in, 3D scene out</h2>
+    <p>It all runs on your own device.</p>
+    <ol class="about-steps">
+      <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l1.500-2.500h7L17 8h3a1 1 0 0 1 1 1v9.500a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1zM12 10a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7z"/></svg><span><b>It finds the cameras</b>Where each photo was taken, from what they have in common.</span></li>
+      <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5zM16.500 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM16 12a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM7 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg><span><b>It trains the splats</b>Many small soft dots of color, until they look like your photos.</span></li>
+      <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4M7.500 8.500 12 4l4.500 4.500M4.500 14v4.500a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1V14"/></svg><span><b>You share or keep it</b>With a link, or as a file for any splat viewer.</span></li>
+    </ol>
+    <details class="about-more">
+      <summary>What leaves this device, and when</summary>
+      <ul>
+        <li><b>Sharing</b> sends the splat. The photos go along only if you tick the box.</li>
+        <li><b>From phone to computer</b> the photos pass our server encrypted. It cannot read them and keeps nothing.</li>
+        <li><b>Training on the server</b> sends the photos to a computer that trains them. They are deleted once you have the splat, or after two days.</li>
+        <li><b>We count</b> visits, trainings and errors, without cookies, names or addresses.</li>
+      </ul>
+    </details>
+    <details class="about-more about-gpu" id="about-gpu" hidden>
+      <summary>This device</summary>
       <span id="about-gpu-txt">…</span>
-    </div>
+      <button class="linkish" id="about-gpu-copy" type="button">Copy the report</button>
+    </details>
     <div class="about-foot">
       <a id="about-gh" target="_blank" rel="noopener">Source on GitHub ↗</a>
       <span>Made by <a href="https://arrival.space" target="_blank" rel="noopener">Arrival.Space</a></span>
