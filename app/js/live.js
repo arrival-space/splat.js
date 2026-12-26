@@ -20,6 +20,7 @@ import { flight } from './flight.js';
 import { camCentre } from './viewport.js';
 import { readHandoff, leaveHandoff } from './handoff.js';
 import { phoneSide } from './relay.js';
+import { log, onLeave } from './stats.js';
 import { lookForServer, queue, sendScan, follow, forget, jobOf, canSend, sayJob } from './server.js';
 
 const EDGE = 480;                 // the tracker's frame, long edge
@@ -51,6 +52,7 @@ let photos = [], share = 0, left = 0;   // [{ id, segment, at, soft, blob }] · 
 const guide = new Guide();        // what to do next
 const skipped = { init: 0, tracking: 0, lost: 0 };
 let cameraOn = false, begun = false, done = false;   // begun: Start was pressed, until then the first view is lined up
+let begunAt = 0;
 let making = false;               // the first splat is being made
 let rested = false, going = false;   // after Done the tracker is ready to go on · it went on, and looks for the place
 const wait = { from: 0, share: 0, all: 0, seen: 0, more: 0 };  // until there is something to see: since when · how far it is, 0..1 · seconds in all, 0 until that can be told · when there was · seconds for the rest of the training
@@ -186,6 +188,8 @@ function dropPictures() {
 function begin() {
   frame = null;   // the next one starts the workers, whichever way the phone is held now
   begun = true;
+  begunAt = performance.now();
+  log('scan_start', { wide: !!wide });
   lockExposure(stream.getVideoTracks()[0]).catch(() => {});
   stayAwake();
   look();
@@ -421,6 +425,7 @@ function openBetter() {
 
 async function finish() {
   done = true;
+  log('scan_done', { photos: photos.length, s: Math.round((performance.now() - begunAt) / 1000) });
   view.cancelVideoFrameCallback(tick);
   stream.getTracks().forEach((t) => t.stop());
   drawCorners(null);
@@ -454,7 +459,7 @@ async function finish() {
   const saved = keepPhotos();   // meanwhile
   await ready('seen');
   const use = photos.filter((p) => p.seen && p.pose);
-  if (use.length < ENOUGH) { await saved; made(); return; }
+  if (use.length < ENOUGH) { log('preview_failed', { why: `only ${use.length} of ${photos.length} photos have their place` }); await saved; made(); return; }
   try {   // the first splat, from the scan's own cameras and points
     preview = await startPreview($('first'), { photos: use.map((q) => ({ seen: q.seen, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
       onStep: (step, share) => progress(step, 0.1 + 0.9 * share),
@@ -463,10 +468,12 @@ async function finish() {
     });
     localStorage.setItem('splat.pace', (performance.now() - wait.from) / 1000 / use.length ** GROWS);
     wait.seen = performance.now();
+    log('preview_done', { photos: use.length, s: Math.round((wait.seen - wait.from) / 1000) });
     toStart(preview.cams);
     look();
   } catch (e) {   // no WebGPU, no memory: the points stay
     console.error('preview', e);
+    log('preview_failed', { why: String(e && e.message) });
     $('err2').textContent = `No preview here: ${e && e.message}`;
     made();
   }
@@ -882,5 +889,6 @@ $('topc').addEventListener('click', sendKept);
 Promise.resolve(navigator.gpu?.requestAdapter()).catch(() => null).then((gpu) => { if (!gpu) $('err').textContent = 'This browser can take the photos, but not make the splat: it has no WebGPU. On an iPhone that needs iOS 26, on Android Chrome.'; });
 if (location.hash.length > 1) connect(location.hash.slice(1));
 addEventListener('resize', resize);
+onLeave(() => { if (begun && !done) log('scan_left', { photos: photos.length, s: Math.round((performance.now() - begunAt) / 1000) }); });
 resize();
 dragging();

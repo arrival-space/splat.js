@@ -17,6 +17,7 @@
 import { getToken, api, uploadFile, asGuest, forgetRevokedToken, storedToken, shareLink, API_BASE } from './arrival.js';
 import { buildReconJson } from './session_io.js';
 import { zipStore } from './zip.js';
+import { log } from './stats.js';
 
 const API = `${API_BASE}/api/v1`;
 
@@ -167,6 +168,7 @@ export async function shareCreation(S, sogBlob, {
       } catch (e) { console.warn('publish registration skipped:', e.message); }
     }
 
+    log('share', { space: spaceId, privacy, guest: !!guest, again: !!was });
     return { spaceId, spaceUrl, link: shareLink(spaceId) };
   } catch (e) {
     if (!guest && forgetRevokedToken(e)) {

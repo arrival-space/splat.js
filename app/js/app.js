@@ -18,6 +18,7 @@ import { qrSvg } from './qr.js';
 import { sendToArrival, getToken, hasToken, focusSignIn, onLogin, shareLink, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
 import { lookForServer, connect, sendScan, follow, jobOf, canSend, sayJob } from './server.js';
+import { log, onLeave } from './stats.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
 import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
@@ -1899,6 +1900,7 @@ async function startPrep() {
   S.solveStats = { pairsChecked: 0, pairsUsable: 0, solveSec: 0 };
   S.maxIters = PERF.on ? PERF.iters : (S.settings.iters || INITIAL_ITERS);
   S.state = 'prep';
+  runBegins(!S.preset.files ? 'benchmark' : S._capRec && S._capRec.scan ? 'scan' : S.preset.video ? 'video' : 'photos');
   // ── the avatar route, as decided on the start card ───────────────────────
   // Unticked, this is a plain scene run whatever the set once was: a restored
   // capture's stored mattes leave the frames the session sees.
@@ -2269,6 +2271,7 @@ function loadFailed(what, why) {
  *  hardware trouble (seen in the wild: DXGI_ERROR_DEVICE_REMOVED at
  *  requestDevice, surfaced under capture tips). */
 function solveFailed(why) {
+  runEnds('failed', { why, stage: S.state === 'train' ? 'train' : S.prep && S.prep.stage });
   document.getElementById('failcard')?.remove();
   const c = document.createElement('div');
   c.className = 'upcard failcard';
@@ -2459,9 +2462,28 @@ function buildSceneFromSession() {
   paintStrip();
 }
 
+// ── the run in the statistics (stats.js) ─────────────────────────────────────
+let run = null;   // { id, from, quarter } until it has ended, whichever way
+
+function runBegins(source) {
+  runEnds('left', { stage: 'another one began' });
+  run = { id: crypto.randomUUID(), from: performance.now(), quarter: 0 };
+  runSays('start', { source, set: S.preset.files ? undefined : S.preset.id, photos: S.photos.length, quality: qualityOf(S.settings), res: S.settings.res, iters: S.maxIters });
+}
+const runSays = (what, more) => log(`train_${what}`, { run: run.id, ...more });
+const runTook = () => Math.round((performance.now() - run.from) / 1000);
+function runEnds(how, more) {
+  if (!run) return;
+  runSays(how, { s: runTook(), ...more });
+  run = null;
+}
+onLeave(() => runEnds('left', S.state === 'train' ? { stage: 'train', share: S.iter / S.maxIters } : { stage: S.prep && S.prep.stage }));
+
 // ── training ────────────────────────────────────────────────────────────────
 function startTraining() {
   S.state = 'train';
+  if (!run) runBegins('continued');
+  if (S.iter === 0 && S.session.recon) runSays('solved', { solve_s: runTook(), placed: S.session.recon.cams.length });
   S.trainT0 = performance.now();
   S.etaAt = null;   // the countdown re-anchors on this run's own pace
   // dual-GPU desktops: WebGPU can land on the integrated GPU even when a
@@ -2596,6 +2618,7 @@ function onMetrics(m) {
   S.iter = m.iter;
   S.splats = m.splats;
   S.itersPerSec = m.itersPerSec;
+  if (run && Math.floor(4 * m.iter / S.maxIters) > run.quarter) { run.quarter++; runSays('progress', { share: run.quarter / 4, splats: m.splats }); }
   // local library: keep the run record roughly current (survives a closed tab)
   if (S.runId && (!S._runSaveT || performance.now() - S._runSaveT > 20000)) {
     S._runSaveT = performance.now();
@@ -2681,7 +2704,7 @@ function onTrainEvent(e) {
     S.chartEvents.push({ iter: e.iter, kind: 'stop', label: 'Growth stops' });
   }
   if (e.kind === 'train-complete') finish();
-  if (e.kind === 'device-lost') deviceLostRecovery();
+  if (e.kind === 'device-lost') { log('error', { message: `The graphics device was lost (${S.state})` }); deviceLostRecovery(); }
 }
 
 /** iOS (and crashing drivers) reclaim the WebGPU device from backgrounded
@@ -2941,6 +2964,7 @@ async function runAvatarStages() {
 async function finish() {
   S.iter = S.session.trainer.iter;   // honest count — the run may end early
   S.minutes = Math.max(1, Math.round((performance.now() - S.trainT0) / 60000));
+  runEnds('done', { splats: S.splats, iters: S.iter, psnr: S.psnrTrain ?? undefined });
   enterDone();
   if (S.avatar) runAvatarStages();
   const hold = S.psnrHold != null ? ` · ${S.psnrHold.toFixed(1)} dB on the photograph it never saw` : '';
@@ -4523,6 +4547,7 @@ function closeDetailCard() {
  *  of the old full-page navigation home. */
 function closeViewerToHome() {
   stopTour();
+  runEnds('left');
   try { S.session && S.session.dispose(); } catch (e) { /* view-only facade */ }
   document.getElementById('cv-model')?.remove();
   document.getElementById('share-hero')?.remove();

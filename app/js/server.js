@@ -8,6 +8,7 @@
 // splat whenever a page of Splat.js is open: it takes the place of the scan's preview.
 import { phoneSide, computerSide, newSecret } from './relay.js';
 import { API_BASE } from './arrival.js';
+import { log } from './stats.js';
 import { listCaptures, listRuns, saveRun, previewId } from './store.js';
 
 const KEY = 'splatjs_server';   // { up, down: the secrets, me, jobs: { [scan]: { state, share } }, guest: a place at a computer for everybody }
@@ -77,6 +78,7 @@ export async function sendScan({ created, files, name }, onSent) {
     onSent(i, files.length);
     await send({ scan: created, title: name, i, of: files.length, ...about }, blob);
   }
+  log('server_sent', { run: created, photos: files.length });
   if (jobOf(created)?.state === 'sending') setJob(created, { state: 'waiting', share: 0 });   // or it told already
 }
 
@@ -115,7 +117,11 @@ function listen(fresh) {
         if (part < of - 1) return;
         await keep(scan, run, got.splice(0));
         setJob(scan, null);
-      } else setJob(scan, job);
+        log('server_done', { run: scan, splats: run.splats, minutes: run.minutes });
+      } else {
+        if (job.state === 'failed') log('server_failed', { run: scan, why: job.why });
+        setJob(scan, job);
+      }
       news(scan);
       if (!guest || Object.keys(load().jobs).length) return;
       localStorage.removeItem(KEY);   // the place is not needed any more
