@@ -85,7 +85,7 @@ export function cleanUp({ sog, marks: before, vp, stage, canvas, radius, onView 
       <div class="cl-panel">
         <div class="cl-tools">${Object.entries(TOOLS).map(([k, [name, d]]) => `<button data-tool="${k}">${svg(d)}${name}</button>`).join('')}</div>
         <div class="cl-row"><span class="cl-seg"><button data-add="1">Add</button><button data-add="">Remove</button></span>
-          <button class="cl-chip cl-through" title="Select what is hidden behind, too">Through</button>
+          <button class="cl-chip cl-through" title="Select what is hidden behind, too; off: only what is in front">Through</button>
           <button class="cl-chip cl-see" title="See what is inside and behind">See-through</button></div>
         <label class="cl-size"><i></i><input type="range" min="8" max="90" value="28" aria-label="Brush size"><i></i></label>
         <p class="cl-n"></p>
@@ -96,7 +96,7 @@ export function cleanUp({ sog, marks: before, vp, stage, canvas, radius, onView 
     over.className = 'cl-over';
     stage.append(over, ui);
     const $ = (q) => ui.querySelector(q);
-    let tool = 'brush', add = true, through = false, see = false;
+    let tool = 'brush', add = true, through = true, see = false;
     const paint = () => {
       ui.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('on', b.dataset.tool === tool));
       ui.querySelectorAll('[data-add]').forEach((b) => b.classList.toggle('on', !!b.dataset.add === add));
@@ -171,7 +171,7 @@ export function cleanUp({ sog, marks: before, vp, stage, canvas, radius, onView 
         }
       }
     };
-    /** the splats inside, picked or no more; those behind the surface only with Through */
+    /** the splats inside, picked or no more; without Through only those in front */
     const pick = (inside) => {
       const to = add ? PICKED : 0;
       for (let i = 0; i < n; i++) {

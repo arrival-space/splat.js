@@ -19,13 +19,20 @@ test('a trained splat is cleaned up, saved, and restored another time', async ({
   const all = await stored(page);
 
   await page.locator('[data-tool="box"]').click();
-  await page.locator('.cl-through').click();
   const { x, y, width: w, height: h } = await page.locator('.cl-over').boundingBox();
-  await page.mouse.move(x + w * 0.4, y + h * 0.2);
-  await page.mouse.down();
-  await page.mouse.move(x + w * 0.6, y + h * 0.5, { steps: 4 });
-  await page.mouse.up();
-  const picked = +(await page.locator('.cl-n').innerText()).replace(/\D/g, '');
+  const box = async () => {
+    await page.mouse.move(x + w * 0.4, y + h * 0.2);
+    await page.mouse.down();
+    await page.mouse.move(x + w * 0.6, y + h * 0.5, { steps: 4 });
+    await page.mouse.up();
+    return +(await page.locator('.cl-n').innerText()).replace(/\D/g, '');
+  };
+  await page.locator('.cl-through').click();   // only what is in front
+  const front = await box();
+  await page.locator('.cl-none').click();
+  await page.locator('.cl-through').click();
+  const picked = await box();
+  expect(front).toBeLessThan(picked);
   expect(picked).toBeGreaterThan(100);
   await page.locator('.cl-del').click();
   await page.locator('.cl-undo').click();
