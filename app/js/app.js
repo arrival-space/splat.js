@@ -17,7 +17,7 @@ import { readCapture, shareButton } from './capture_file.js';
 import { qrSvg } from './qr.js';
 import { sendToArrival, getToken, hasToken, focusSignIn, onLogin, shareLink, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
-import { hasServer, connect, sendScan, follow, jobOf, canSend, sayJob } from './server.js';
+import { lookForServer, connect, sendScan, follow, jobOf, canSend, sayJob } from './server.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
 import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
@@ -650,7 +650,7 @@ function boot() {
   else if (mp.get('model')) restoreSession({ url: mp.get('model'), reconUrl: mp.get('recon') });
   else mountWall();
   if (location.hash.startsWith('#server=')) connectServer(location.hash.slice(8));
-  else if (hasServer()) follow(fromServer);
+  else follow(fromServer);
   if (mp.has('phone')) phoneOrHere();   // Scan yours, on a computer
   // ?admin: the community moderation sheet over the home wall
   if (mp.has('admin')) {
@@ -951,7 +951,7 @@ function captureTile(rec, run = null, sh = null) {
       open(set);
       if (!WALL_FIRST) showDetail(set);
     } },
-    rec.scan && hasServer() && !(run && run.full) && canSend(rec.created) && { label: 'Full quality on the server', act: () => toServer(rec, run) },
+    rec.scan && !(run && run.full) && { label: 'Full quality on the server', if: () => canSend(rec.created), act: () => toServer(rec, run) },
     ...(run ? runShareItems(run, sh) : []),
     { label: 'Share photos', act: () => shareCapture(rec) },
     { label: 'Delete', danger: true, act: async () => {
@@ -985,7 +985,7 @@ function tileMenu(btn, items) {
     const m = document.createElement('div');
     m.className = 'tilemenu';
     for (const it of items) {
-      if (!it) continue;
+      if (!it || it.if && !it.if()) continue;
       const b = document.createElement('button');
       b.textContent = it.label;
       if (it.danger) b.className = 'danger';
@@ -4825,6 +4825,7 @@ async function mountWall() {
     // the visitor's own content (capture, runs, shares) lives on its own tab
     const presetIds = presetSpaceIds();
     const own = [];
+    if (captures.some((rec) => rec.scan)) lookForServer();
     for (const rec of captures) {
       const run = rec.scan ? runs.find((r) => r.id === previewId(rec.created)) : null;
       own.push(captureTile(rec, run, run && shareById.get(String(run.spaceId))));

@@ -20,7 +20,7 @@ import { flight } from './flight.js';
 import { camCentre } from './viewport.js';
 import { readHandoff, leaveHandoff } from './handoff.js';
 import { phoneSide } from './relay.js';
-import { hasServer, sendScan, follow, forget, jobOf, canSend, sayJob } from './server.js';
+import { lookForServer, queue, sendScan, follow, forget, jobOf, canSend, sayJob } from './server.js';
 
 const EDGE = 480;                 // the tracker's frame, long edge
 const ENOUGH = 12;                // photographs for a splat, at least (as for a video in app.js)
@@ -287,7 +287,8 @@ function look() {
   $('after').hidden = !EMBED || $('splat').hidden;
   $('sharper').hidden = !preview || preview.finished();
   $('full').hidden = !saved() || APP || first === 'splat';
-  $('server').hidden = !saved() || APP || EMBED || full || !!sending || !hasServer() || !canSend(created);
+  $('server').hidden = !saved() || APP || EMBED || full || !!sending || !canSend(created);
+  $('server-queue').textContent = queue() ? `. Scans before yours: ${queue()}` : '';
   $('improve').hidden = !done || making || full || ($('sharper').hidden && $('full').hidden && $('server').hidden);
   sayPhotos();
   $('camera').textContent = cameraOn ? 'Points' : 'Camera';
@@ -835,7 +836,7 @@ $('go').addEventListener('click', async () => {
 });
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('fly').addEventListener('click', () => (flown ? turnable() : fly()));
-$('improve').addEventListener('click', openBetter);
+$('improve').addEventListener('click', () => { openBetter(); lookForServer().then(look); });
 $('better').addEventListener('click', (e) => { if (e.target === $('better')) $('better').close(); });   // beside it
 $('sharper').addEventListener('click', turnable);   // the view stands: it goes on
 $('more').addEventListener('click', scanMore);
@@ -854,7 +855,7 @@ $('again').addEventListener('click', lineUp);
 $('stop').addEventListener('click', finish);
 for (const id of ['splat', 'full']) $(id).addEventListener('click', () => { if (preview) preview.stop(); location.href = full && id === 'splat' ? `index.html?scan=${created}` : EMBED ? 'index.html?embed=1&capture=1' : 'index.html?capture=1'; });   // the app needs the GPU to itself
 $('server').addEventListener('click', toServer);
-if (hasServer()) follow(fromServer);
+follow(fromServer);
 $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
   try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }
