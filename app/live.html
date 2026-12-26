@@ -15,7 +15,8 @@
   video, canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
   video { object-fit: cover; transition: opacity .5s; }
   canvas { touch-action: none; }
-  #corners, #first { pointer-events: none; }
+  #corners, #first, #grown { pointer-events: none; }
+  #grown { mix-blend-mode: screen; }   /* where nothing is yet, the camera's picture shows */
   #last { inset: auto auto calc(92px + env(safe-area-inset-bottom)) 16px; width: 34vw; max-width: 180px; height: auto;
     border: 2px solid var(--accent); border-radius: 10px; pointer-events: none; }
   .top { position: fixed; left: 0; right: 0; top: 0; padding: calc(10px + env(safe-area-inset-top)) 56px 24px; pointer-events: none; text-shadow: 0 0 5px #000;
@@ -102,6 +103,7 @@
 </head>
 <body>
 <video id="view" autoplay muted playsinline></video>
+<canvas id="grown" hidden></canvas>
 <canvas id="cloud"></canvas>
 <canvas id="first" hidden></canvas>
 <canvas id="corners"></canvas>

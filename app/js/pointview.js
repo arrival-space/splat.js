@@ -7,12 +7,13 @@
 
 const VS = `#version 300 es
 layout(location=0) in vec3 p; layout(location=1) in vec3 c; layout(location=2) in float done;
-uniform mat3 R; uniform vec3 t; uniform vec2 proj; uniform vec4 look;   // proj: clip per x/z, y/z · look: focal ratio, size, grow, largest size
+uniform mat3 R; uniform vec3 t; uniform vec2 proj; uniform vec4 look; uniform float rest;   // proj: clip per x/z, y/z · look: focal ratio, size, grow, largest size
 out vec3 col;
 void main() {
   vec3 q = R * vec3(p.xy * look.x * p.z, p.z) + t;
   col = mix(vec3(1.0, 0.45, 0.05) * (0.45 + 0.55 * dot(c, vec3(0.3, 0.6, 0.1))), c, smoothstep(0.35, 0.8, done));
   float z = max(q.z, 1e-4);
+  if (done > rest) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   gl_Position = vec4(proj.x * q.x, -proj.y * q.y, q.z - 0.02, q.z);   // near 0.02 (the first view's median depth is 1), no far plane
   gl_PointSize = clamp(look.y * p.z / z, 1.5, look.w) * look.z;   // about as big as the cell it came from
 }`;
@@ -38,7 +39,7 @@ export class PointView {
       gl.attachShader(pr, s);
     }
     gl.linkProgram(pr); gl.useProgram(pr);
-    this.u = Object.fromEntries(['R', 't', 'proj', 'look'].map((n) => [n, gl.getUniformLocation(pr, n)]));
+    this.u = Object.fromEntries(['R', 't', 'proj', 'look', 'rest'].map((n) => [n, gl.getUniformLocation(pr, n)]));
     gl.enable(gl.DEPTH_TEST);
     this.clear();
   }
@@ -87,14 +88,16 @@ export class PointView {
     return out;
   }
 
-  /** pose {R, t}, frame { w, h, f }: the frame fills the canvas like object-fit: cover */
-  draw(pose, { w, h, f }, now) {
+  /** pose {R, t}, frame { w, h, f }: the frame fills the canvas like object-fit: cover ·
+   *  rest: only those not photographed well enough */
+  draw(pose, { w, h, f }, now, rest = false) {
     const { gl, canvas, u } = this;
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (!pose) return;
     const s = Math.max(canvas.width / w, canvas.height / h);   // canvas px per frame px
+    gl.uniform1f(u.rest, rest ? 0.35 : 2);
     gl.uniform2f(u.proj, 2 * f * s / canvas.width, 2 * f * s / canvas.height);
     for (const b of this.batches) {
       const from = this.poses[b.kf];

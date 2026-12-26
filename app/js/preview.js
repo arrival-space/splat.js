@@ -152,7 +152,7 @@ function along(points, cams) {
 }
 
 /** a frame at half the size; a pixel without a picture (fourth channel 0, the lens correction's border) stays one */
-function half(im) {
+export function half(im) {
   const w = im.tw >> 1, h = im.th >> 1, from = im.rgba, rgba = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const at = 4 * (2 * y * im.tw + 2 * x), below = at + 4 * im.tw, o = 4 * (y * w + x);

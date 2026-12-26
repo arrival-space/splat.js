@@ -1,5 +1,5 @@
 // live.js — the live scan screen (live.html; docs/plan-live-capture-2026-12-03.md,
-// phase 2, first step): the place builds up as points, seen from the phone,
+// phase 2, first step): the place builds up as points and splats (live_splats.js), seen from the phone,
 // while the camera walks. It takes its own photographs; what they do not show from
 // here yet is orange, and after Done what they lack from anywhere on the walk. Then the
 // photographs are kept on the device (store.js), a first splat is made from the scan itself
@@ -17,6 +17,7 @@ import { upright, stood } from '../../src/upright.js';
 import { shareButton } from './capture_file.js';
 import { fit, startPreview } from './preview.js';
 import { flight } from './flight.js';
+import { LiveSplats } from './live_splats.js';
 import { camCentre } from './viewport.js';
 import { readHandoff, leaveHandoff } from './handoff.js';
 import { phoneSide } from './relay.js';
@@ -35,6 +36,7 @@ const at = (a, p) => (a.length ? [...a].sort((x, y) => x - y)[Math.floor(p * (a.
 const middle = (a) => at(a, 0.5);
 const pair = (a) => `${at(a, 0.5).toFixed(0)}/${at(a, 0.95).toFixed(0)}`;
 
+const splats = !new URLSearchParams(location.search).has('points') && navigator.gpu && new LiveSplats($('grown'));   // trained along the way; ?points: without, to compare
 let cloud, workers, stream, frame = null;      // frame: { w, h, f }
 let wider = null, wide = false;   // the camera with the ultra-wide lens, if there is one: { id, zoom } · it is on
 let tick = 0;                     // the next camera frame's callback
@@ -168,7 +170,7 @@ function showView() {
 function lineUp() {
   if (workers) for (const k of Object.values(workers)) k.terminate();
   dropPictures();
-  sent.clear(); cloud.clear();
+  sent.clear(); cloud.clear(); if (splats) splats.empty();
   begun = busy = turned = everTracked = cameraOn = going = false;
   state = 'init'; pose = nearest = kept = link = stored = null; created = 0; full = false;
   segment = lost = found = keyframes = share = left = encoding.n = gaps.length = 0;
@@ -176,6 +178,9 @@ function lineUp() {
   guide.clear();
   drawCorners(null);
   look();
+  if (!splats) return;
+  $('begin').disabled = true;
+  splats.prepare(view.videoWidth, view.videoHeight).finally(() => { $('begin').disabled = false; });
 }
 
 function dropPictures() {
@@ -229,7 +234,7 @@ const on = {
     ms.back.push(performance.timeOrigin + now - m.ended);
     sent.delete(m.id);
     if (done) return;
-    if (m.segment !== segment) { segment = m.segment; cloud.clear(); photos = []; views = []; share = left = 0; guide.clear(); }
+    if (m.segment !== segment) { segment = m.segment; cloud.clear(); if (splats) splats.empty(); photos = []; views = []; share = left = 0; guide.clear(); }
     if (m.lost > lost) { lostAt = now; nearest = null; showView(); }   // it can be found again within the same frame
     if (m.searched && (!nearest || m.searched.agreed - nearest.agreed || m.searched.matched - nearest.matched) > 0) nearest = m.searched;
     if (m.found > found) { gaps.push((now - lostAt) / 1000); if (going) lockExposure(stream.getVideoTracks()[0]).catch(() => {}); going = false; }
@@ -237,7 +242,7 @@ const on = {
     if (m.key) keepView();
     frame.f = m.f;
     if (state === 'tracking') { pose = { R: m.R, t: m.t }; everTracked = true; guide.move(now, pose, up); } else pose = null;
-    if (m.poses) cloud.poses = m.poses;
+    if (m.poses) { cloud.poses = m.poses; if (splats && splats.trainer) splats.place(m.poses, frame); }
     shot(m.id, m.shot, up);
     drawCorners(m.corners);
     look();
@@ -252,11 +257,11 @@ const on = {
   seen(m) {
     ms.seen.push(m.ms);
     const p = photos.find((q) => q.id === m.id);
-    if (p) p.seen = m.seen;
+    if (p) { p.seen = m.seen; if (splats && !p.soft && !done) splats.photo(p); }
   },
   cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; left = m.left; guide.depth(m.deep); cloud.cover(m.parts); look(); } },
   settled(m) { rested = true; settled(m); },
-  points(m) { ms.dense.push(m.ms); if (m.segment === segment) cloud.add(m, performance.now()); },
+  points(m) { ms.dense.push(m.ms); if (m.segment === segment) { cloud.add(m, performance.now()); if (splats && !done) splats.points(m, cloud.poses); } },
   adjust(m) { (m.focal ? ms.focal : ms.adjust).push(m.ms); },
 };
 
@@ -295,7 +300,7 @@ function look() {
   $('server-queue').textContent = queue() ? `. Scans before yours: ${queue()}` : '';
   $('improve').hidden = !done || making || full || ($('sharper').hidden && $('full').hidden && $('server').hidden);
   sayPhotos();
-  $('camera').textContent = cameraOn ? 'Points' : 'Camera';
+  $('camera').textContent = cameraOn ? 'Splats' : 'Camera';
   $('camera').classList.toggle('points', cameraOn);
   $('last').hidden = $('again').hidden = done || state !== 'lost';
   $('say').textContent = done ? (making ? '' : preview ? name() : 'Orange: not photographed from everywhere you walked')
@@ -331,7 +336,7 @@ function drawCorners(corners) {
 
 const NUMBERS = new URLSearchParams(location.search).has('numbers');   // ?numbers: the tracker's readings, for tests
 function numbers() {
-  return `${cloud.count} points · ${keyframes} keyframes · ${lost} lost, ${found} found${gaps.length ? ` after ${gaps.map((s) => s.toFixed(1)).join(', ')} s` : ''}\n${ms.frame.length ? (1000 / at(ms.frame, 0.5)).toFixed(0) : 0} fps · skipped ${skipped.init} before the map, ${skipped.tracking} in it, ${skipped.lost} lost\n` +
+  return `${splats && splats.trainer ? `splats ${splats.trainer.n}, ${splats.trainer.iter} steps, ${splats.steps} at once in ${splats.ms.toFixed(0)} ms\n` : ''}${cloud.count} points · ${keyframes} keyframes · ${lost} lost, ${found} found${gaps.length ? ` after ${gaps.map((s) => s.toFixed(1)).join(', ')} s` : ''}\n${ms.frame.length ? (1000 / at(ms.frame, 0.5)).toFixed(0) : 0} fps · skipped ${skipped.init} before the map, ${skipped.tracking} in it, ${skipped.lost} lost\n` +
     `ms (median/p95): camera ${pair(ms.pump)} · track ${pair(ms.track)} · on screen after ${pair(ms.late)} · to the worker ${pair(ms.there)} · back ${pair(ms.back)}\n` +
     `adjust ${pair(ms.adjust)} · focal ${pair(ms.focal)} · points ${pair(ms.dense)} · search ${pair(ms.find)}${nearest ? `, best ${nearest.matched} matched, ${nearest.followed} followed, ${nearest.agreed} agreed` : ''}\nphotos ${photos.length}, ${(100 * share).toFixed(0)} % covered, ${photos.filter((p) => p.soft).length} soft, ${(photos.reduce((s, p) => s + (p.blob ? p.blob.size : 0), 0) / 1e6).toFixed(0)} MB · grab ${pair(ms.grab)} · jpeg ${pair(ms.jpeg)}, landmarks ${pair(ms.seen)}, ${(encoding.ms / 1000).toFixed(0)} s in all with ${encoding.skipped} skipped · cover ${pair(ms.cover)} · focal length ${frame ? (frame.f / EDGE).toFixed(3) : '—'}`;
 }
@@ -351,7 +356,11 @@ function paint(now) {
     if (!making && !resting && !preview.improved()) preview.improve();
     preview.hold(resting);
     if (!making) sayPhotos();
-  } else cloud.draw(p, frame, now);
+  } else {
+    const grown = splats && !done && !cameraOn && p && splats.frame(p, frame);
+    $('grown').hidden = !grown;
+    cloud.draw(p, frame, now, grown);
+  }
 }
 
 function resize() {
@@ -438,6 +447,7 @@ async function finish() {
   toStart();
   look();
   // the scan's last adjustment, and with it where each photograph was taken
+  if (splats) splats.stop();   // the preview needs its memory
   const waiting = new Promise((r) => { settled = r; });
   workers.track.postMessage({ type: 'end' });
   const m = await Promise.race([waiting, new Promise((r) => setTimeout(r, 30000))]);
@@ -494,6 +504,12 @@ async function scanMore() {
     return;
   } finally { $('more').disabled = false; }
   if (preview) preview.stop();
+  if (splats) {   // anew, from what is there
+    await splats.prepare(view.videoWidth, view.videoHeight);
+    for (const b of cloud.batches) splats.points(b, walked);
+    for (const p of photos) if (p.seen && !p.soft) splats.photo(p);
+    if (splats.trainer) splats.place(walked, frame);
+  }
   forget(created);
   full = false;
   preview = review = path = pose = packed = stored = null;
