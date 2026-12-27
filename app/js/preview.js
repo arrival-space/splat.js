@@ -4,8 +4,8 @@
 // The scan's own cameras are where a quick solve on small pictures starts from: a few
 // seconds, and what the preview gains most from (3 dB on a long walk, more than twice the
 // steps). Then the trainer runs for a short while on the same pictures. It is drawn from the
-// first step on, but seldom: drawing takes the time from the training. It stops half way,
-// where the scene is all there; the other half (1 dB, finer detail) is made when asked for.
+// first step on, but seldom: drawing takes the time from the training. One run, and then it is
+// finished: stopped at 1200 steps and trained on later, it got worse before it got better.
 import { createSession, solveTierOpts, undistortFrames } from '../../src/index.js';
 import { camCentre } from './viewport.js';
 import { buildReconJson } from './session_io.js';
@@ -14,9 +14,11 @@ import { recall } from './seen.js';
 
 const POINTS = 10000, SPLATS = 120000;   // to begin with, three splats each · at most: they are added where the picture is wrong
 const PER_PHOTO = 1500;   // and no more splats than that: 14 photographs do not hold 40000 together, and got worse with every step
-const STAGES = [[2, 300], [1, 900], [0, Infinity]];   // pictures halved so many times, until this step: small ones are quicker
+const STAGES = [[2, 300], [1, 1800], [0, Infinity]];   // pictures halved so many times, until this step: small ones are quicker
 const SIZES = STAGES.length;
-const FIRST = 1200;   // steps before it stops
+// measured 2026-12-27 on four walks, on photographs left out, and on a slow GPU: 25.5 dB in 29 s.
+// 1200 steps 24.7 in 12 s, and 1800 more after those 25.8 in 65 s
+const STEPS = 2100;
 
 // The trainer's buffers for the view are made once, for the whole screen either way up:
 // a canvas with more pixels than that hangs the GPU, and the page grows when a phone is
@@ -32,12 +34,11 @@ export function fit(canvas) {
 /** photos: [{ seen (seen.js), R, t, up }] · points: [{ X, rgb }] · frame { w, h, f, k1, k2 }: what the
  *  cameras' focal length and lens distortion are given in. Draws into `canvas` (WebGPU).
  *  Resolves when there is something to see; onStep(what, share of that time gone by) until
- *  then, onDone after either half. */
-export async function startPreview(canvas, { photos, points, frame }, { iters = 3000, onStep = () => {}, onDone = () => {}, onLost = () => {} } = {}) {
+ *  then, onDone when it is finished. */
+export async function startPreview(canvas, { photos, points, frame }, { onStep = () => {}, onDone = () => {}, onLost = () => {} } = {}) {
   const most = Math.min(SPLATS, PER_PHOTO * photos.length), start = Math.min(POINTS, Math.floor(most / 3));
-  const DECAY = 0.75 * iters;   // the positions' rate falls over both halves
   const session = createSession({
-    maxIters: FIRST, holdout: -1, refineFrom: 599, refineEvery: 700, initTarget: 2 * start, lowMem: true,
+    maxIters: STEPS, holdout: -1, refineFrom: 599, refineEvery: 400, initTarget: 2 * start, lowMem: true,
     gpuChunkMs: 100, fenceRing: 2, viewEvery: 1000,   // the page stays quick, the view may turn
     maxViewW: screenW + 32, maxViewH: screenH + 32,   // and a tile or two, for another shape of the same size
     // measured 2026-12-25 on three walks, on photographs left out: the structural loss inside the
@@ -45,7 +46,7 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     // once before any comes again +0.15, no pull on the opacity +0.15 and 8 % quicker, twice the
     // splats from step 600 on, instead of half as many again from the start, +0.2
     trainer: {
-      maxIters: FIRST, lrFinalFrom: 0.85, lrDecayFrac: DECAY / FIRST, epochs: true, tileSsim: 0.15, opacityReg: 0,
+      maxIters: STEPS, lrFinalFrom: 0.85, lrDecayFrac: 1.07, epochs: true, tileSsim: 0.15, opacityReg: 0,
       shDeg: 0, maxSplats: most, capMult: 8, growRate: 1, mcmcNoise: true, scaleReg: 0.01, moveCap: 0.25, posLrScale: 2, sizeLrScale: 4, turnLrScale: 5,
     },
   });
@@ -89,7 +90,6 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
   } catch (e) { session.dispose(); throw e; }
   session.view.attach(canvas);
   session.start();
-  let improved = false;
 
   /** pose { R, t }: the frame fills the canvas like object-fit: cover */
   function look({ R, t }) {
@@ -109,12 +109,8 @@ export async function startPreview(canvas, { photos, points, frame }, { iters = 
     /** where the photographs were taken, in their order: the preview's world is not quite the scan's */
     cams,
     look,
-    /** how much of the half under way is done, 0..1 */
-    trained: () => Math.min(1, improved ? (session.trainer.iter - FIRST) / (iters - FIRST) : session.trainer.iter / FIRST),
-    /** the other half */
-    improve() { improved = true; session.trainer.opts.lrDecayFrac = DECAY / iters; session.continueFor(iters - FIRST); },
-    improved: () => improved,
-    finished: () => session.trainer.iter >= iters,
+    /** how much of the training's time has gone by, 0..1: the later steps take longer, with more splats and larger pictures */
+    trained: () => Math.min(1, session.trainer.iter / STEPS) ** 1.75,
     steps: () => session.trainer.iter,
     /** as it is now, for a link to it (share.js): the splat, its cameras and a picture of it */
     async file() {

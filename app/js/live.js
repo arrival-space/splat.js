@@ -57,7 +57,7 @@ let cameraOn = false, begun = false, done = false;   // begun: Start was pressed
 let begunAt = 0;
 let making = false;               // the first splat is being made
 let rested = false, going = false;   // after Done the tracker is ready to go on · it went on, and looks for the place
-const wait = { from: 0, share: 0, all: 0, seen: 0, more: 0 };  // until there is something to see: since when · how far it is, 0..1 · seconds in all, 0 until that can be told · when there was · seconds for the rest of the training
+const wait = { from: 0, share: 0, all: 0, seen: 0 };  // for the preview: since when · how far it is from something to see, 0..1 · seconds until it is finished, 0: not known · when there was something to see, later by every rest since
 let path = null, flown = 0;       // the camera on the walk's own path (flight.js) · when it last moved, 0: it stands
 let review = null;                // turned by hand: { R, pivot, up, yaw, pitch, dist }
 let touched = 0;                  // when that last moved the view
@@ -294,11 +294,10 @@ function look() {
   $('topc').hidden = !done || !saved() || first !== 'topc';
   $('splat').hidden = !done || making || !saved() || first !== 'splat';
   $('after').hidden = !EMBED || $('splat').hidden;
-  $('sharper').hidden = !preview || preview.finished();
   $('full').hidden = !saved() || APP || first === 'splat';
   $('server').hidden = !saved() || APP || EMBED || full || !!sending || !canSend(created);
   $('server-queue').textContent = queue() ? `. Scans before yours: ${queue()}` : '';
-  $('improve').hidden = !done || making || full || ($('sharper').hidden && $('full').hidden && $('server').hidden);
+  $('improve').hidden = !done || making || full || ($('full').hidden && $('server').hidden);
   sayPhotos();
   $('camera').textContent = cameraOn ? 'Splats' : 'Camera';
   $('camera').classList.toggle('points', cameraOn);
@@ -308,12 +307,10 @@ function look() {
     : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state === 'lost' ? 'lost' : everTracked ? 'again' : 'start'];
 }
 
-/** the line under the title, and small in it that the preview goes on getting sharper */
+/** the line under the title */
 function sayPhotos() {
-  const n = photos.length, on = preview && preview.improved() && !preview.finished() && `${Math.round(100 * preview.trained())} %`;
   const there = full ? 'full quality is here' : sending ? `sending ${sending}` : job && job.state !== 'failed' && sayJob(job);
-  const text = `${n} photos${there ? ` · ${there}` : saved() ? ' · saved' : ''}`, more = on ? ` · ${resting ? 'paused at' : 'getting sharper'} ${on}` : '';
-  if (text + more !== $('photos').textContent) $('photos').replaceChildren(text, Object.assign(document.createElement('span'), { textContent: more }));
+  $('photos').textContent = `${photos.length} photos${there ? ` · ${there}` : saved() ? ' · saved' : ''}`;
 }
 
 /** all the photographs are in the store */
@@ -341,26 +338,26 @@ function numbers() {
     `adjust ${pair(ms.adjust)} · focal ${pair(ms.focal)} · points ${pair(ms.dense)} · search ${pair(ms.find)}${nearest ? `, best ${nearest.matched} matched, ${nearest.followed} followed, ${nearest.agreed} agreed` : ''}\nphotos ${photos.length}, ${(100 * share).toFixed(0)} % covered, ${photos.filter((p) => p.soft).length} soft, ${(photos.reduce((s, p) => s + (p.blob ? p.blob.size : 0), 0) / 1e6).toFixed(0)} MB · grab ${pair(ms.grab)} · jpeg ${pair(ms.jpeg)}, landmarks ${pair(ms.seen)}, ${(encoding.ms / 1000).toFixed(0)} s in all with ${encoding.skipped} skipped · cover ${pair(ms.cover)} · focal length ${frame ? (frame.f / EDGE).toFixed(3) : '—'}`;
 }
 
+let painted = 0;
 function paint(now) {
   requestAnimationFrame(paint);
   if (!frame) return;
-  if (making && preview) sharper();
-  else if (making) clock(now);
+  if (making) sayProgress(now);
   if (flown) { pose = path.step(Math.min(0.1, (now - flown) / 1000)); flown = now; }
   const p = review ? byHand() : pose;
   if (preview) {   // drawn when the view moves; while it is trained it refreshes itself
     const at = JSON.stringify([p, innerWidth, innerHeight]);
     if (at !== preview.at) { preview.at = at; preview.look(p); }
-    // trained whenever the view stands still, also under a finger, and nothing is made of it
-    resting = !!flown || now - touched < 400 || !$('sharing').hidden || !!packing;
-    if (!making && !resting && !preview.improved()) preview.improve();
+    // trained while the view stands still, also under a finger, and nothing is made of it
+    if (resting) wait.seen += now - painted;
+    resting = now - touched < 400 || !!packing;
     preview.hold(resting);
-    if (!making) sayPhotos();
   } else {
     const grown = splats && !done && !cameraOn && p && splats.frame(p, frame);
     $('grown').hidden = !grown;
     cloud.draw(p, frame, now, grown);
   }
+  painted = now;
 }
 
 function resize() {
@@ -378,15 +375,12 @@ function progress(step, share) {
   making = true;
   $('step').textContent = step;
   wait.share = Math.max(wait.share, share);
-  // the first scan on a device: from its own pace, as soon as that shows
-  if (!known() && wait.share >= 0.35) wait.all = Math.max(wait.all, (performance.now() - wait.from) / 1000 / wait.share);
 }
 
-/** the last wait on this device, for one photograph: twice as many take 2.4 times as long */
-const GROWS = 1.25, known = () => Number(localStorage.getItem('splat.pace'));
-
-/** what "Sharper preview" takes, against the time from the first picture until the preview is done */
-const SHARPER = 3;
+/** The last preview on this device: seconds for one photograph until there was something to
+ *  see, where twice as many take 2.4 times as long, and for the training, the same for all. */
+const GROWS = 1.25, took = (what) => Number(localStorage.getItem(`splat.${what}`));
+const SEEN = 0.15;   // of the bar, until there is something to see
 
 /** 80 s are about 2 minutes, not one */
 function inWords(s) {
@@ -394,16 +388,12 @@ function inWords(s) {
   return s < 40 ? 'less than a minute' : minutes < 2 ? 'about a minute' : `about ${minutes} minutes`;
 }
 
-function clock(now) {
-  const s = Math.max(0, now - wait.from) / 1000;
+/** one bar, from Done until the preview is finished */
+function sayProgress(now) {
+  const share = preview ? SEEN + (1 - SEEN) * preview.trained() : SEEN * wait.share, s = Math.max(0, now - wait.from) / 1000;
+  if (preview) $('step').textContent = `${resting ? 'Paused while you turn it' : 'Making the preview'} · ${Math.round(100 * share)} %`;
   $('time').textContent = `${Math.floor(s)} s${wait.all ? ` · ${inWords(Math.max(wait.all, s))}` : ''}`;
-  $('bar').style.transform = `scaleX(${wait.all ? Math.min(0.97, s / wait.all) : wait.share})`;
-}
-
-function sharper() {
-  const share = preview.trained();
-  $('step').textContent = `${resting ? 'Paused while you turn it' : 'Getting sharper'} · ${Math.round(100 * share)} %`;
-  $('making').classList.toggle('rest', resting);
+  $('making').classList.toggle('rest', !!preview && resting);
   $('bar').style.transform = `scaleX(${share})`;
 }
 
@@ -419,17 +409,10 @@ function fly() {
 /** nothing more is coming: the splat, or without one the points, to look at */
 function made() {
   making = false;
-  wait.more = SHARPER * (performance.now() - wait.seen) / 1000;
   if (preview) preview.at = null;   // drawn once more, now that it is done
   if (path && !review) fly();   // turned by hand: not taken away from where somebody looks
   else look();
   keepPreview();
-}
-
-function openBetter() {
-  $('sharper').disabled = !flown;
-  $('sharper-time').textContent = flown ? `Stops the flight for ${inWords(wait.more)}` : `Under way: ${Math.round(100 * (preview && preview.improved() ? preview.trained() : 0))} %. It goes on while the view stands still`;
-  $('better').showModal();
 }
 
 async function finish() {
@@ -442,7 +425,7 @@ async function finish() {
   cameraOn = false;
   wait.from = performance.now();
   wait.share = 0;
-  wait.all = known() * photos.length ** GROWS;
+  wait.all = took('pace') && took('train') && took('pace') * photos.length ** GROWS + took('train');
   progress('Adjusting the cameras', 0.02);
   toStart();
   look();
@@ -473,7 +456,7 @@ async function finish() {
   try {   // the first splat, from the scan's own cameras and points
     preview = await startPreview($('first'), { photos: use.map((q) => ({ seen: q.seen, ...q.pose })), points: cloud.points(frame.f), frame: frameNow }, {
       onStep: (step, share) => progress(step, 0.1 + 0.9 * share),
-      onDone: () => { if (making) made(); else { preview.at = null; look(); keepPreview(); } },
+      onDone: () => { localStorage.setItem('splat.train', (performance.now() - wait.seen) / 1000); made(); },
       onLost: () => { preview = null; if (making) made(); else look(); },
     });
     localStorage.setItem('splat.pace', (performance.now() - wait.from) / 1000 / use.length ** GROWS);
@@ -569,11 +552,11 @@ async function keepPhotos() {
 }
 
 /** The preview into the store, with its scan: a tap on the scan opens it there (app.js). When it is
- *  made, when it is as sharp as it gets, and before the page is left. */
+ *  finished, and as it is when the page is left before. */
 async function keepPreview() {
   const of = preview;
   if (!of || !saved() || full) return;   // the store has the better one
-  await pack(true);
+  await pack();
   if (preview !== of || !packed || packed === stored || full) return;
   const { sog, recon, thumbBlob: thumb, stats: { splats, iter } } = packed, file = packed, now = Date.now();
   try {
@@ -675,17 +658,15 @@ function openShare() {
   $('sh-title').value = name();
   $('sh-err').textContent = '';
   $('sharing').hidden = false;
-  if (preview) preview.hold(true);
   pack().then(() => { if (packed && !$('sharing').hidden && !link && !linking) makeLink($('sh-go'), hasToken()); });
 }
 
 /** Made before the button can be pressed: signing in opens another tab, and a phone may
  *  take the GPU from a page that is behind one. */
-async function pack(latest = false) {
+async function pack() {
   const of = preview;
-  if (of && !packing && !(packed && (latest ? packed.stats.iter === of.steps() : packed.finished === of.finished()))) {
-    const finished = of.finished();
-    packing = of.file().then((file) => { if (preview === of) packed = { ...file, finished }; }, (e) => {
+  if (of && !packing && !(packed && packed.stats.iter === of.steps())) {
+    packing = of.file().then((file) => { if (preview === of) packed = file; }, (e) => {
       console.error('pack', e);
       if (preview === of) $('sh-err').textContent = `Not ready: ${e.message}`;
     }).finally(() => { packing = null; });
@@ -859,9 +840,8 @@ $('go').addEventListener('click', async () => {
 });
 $('camera').addEventListener('click', () => { cameraOn = !cameraOn; look(); });
 $('fly').addEventListener('click', () => (flown ? turnable() : fly()));
-$('improve').addEventListener('click', () => { openBetter(); lookForServer().then(look); });
+$('improve').addEventListener('click', () => { $('better').showModal(); lookForServer().then(look); });
 $('better').addEventListener('click', (e) => { if (e.target === $('better')) $('better').close(); });   // beside it
-$('sharper').addEventListener('click', turnable);   // the view stands: it goes on
 $('more').addEventListener('click', scanMore);
 $('share').addEventListener('click', openShare);
 $('sh-close').addEventListener('click', () => { $('sharing').hidden = true; look(); });
@@ -886,7 +866,7 @@ $('copy').addEventListener('click', async () => {
 async function leave() {
   $('go-away').disabled = true;
   $('go-away').textContent = 'Saving …';
-  await keepPreview();   // it got sharper since
+  await keepPreview();   // if it is not finished yet
   if (EMBED) { leaveHandoff(await readHandoff()); return; }
   if (kept) sessionStorage.setItem('splatjs.wall', JSON.stringify({ tab: 'device', y: 0 }));   // where the start page has the scan (app.js)
   location.href = 'index.html';
@@ -895,7 +875,7 @@ $('leave').addEventListener('click', () => {
   if (!photos.length) { leave(); return; }
   const all = saved();
   $('ask-title').textContent = all ? 'Leave the preview?' : 'Leave the scan?';
-  $('lost').textContent = !kept ? 'The scan and its photos are lost.' : all ? `Your scan is saved: ${kept.length} photos${stored ? ' and this preview' : ''}, on the start page under This device. ${stored ? 'You can open it there again, but not scan more.' : 'Only this preview goes.'}`
+  $('lost').textContent = !kept ? 'The scan and its photos are lost.' : all ? `Your scan is saved: ${kept.length} photos${preview ? ' and this preview' : ''}, on the start page under This device. You can open it there again, but not scan more.`
     : `The ${photos.length - kept.length} photos since the preview are lost. The other ${kept.length} stay saved on this device.`;
   $('ask').hidden = false;
 });

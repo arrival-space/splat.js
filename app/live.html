@@ -22,7 +22,6 @@
   .top { position: fixed; left: 0; right: 0; top: 0; padding: calc(10px + env(safe-area-inset-top)) 56px 24px; pointer-events: none; text-shadow: 0 0 5px #000;
     background: linear-gradient(rgba(7, 9, 9, .75), rgba(7, 9, 9, 0)); text-align: center; }
   #say { font-size: 17px; font-weight: 600; min-height: 1.45em; }
-  #photos span { color: var(--accent); }
   #photos { color: var(--paper); font-size: 13px; }
   #err2 { color: #f2a03f; }
   #numbers { font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--dim); white-space: pre-wrap; }
@@ -85,7 +84,6 @@
   #lens { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='9'/><path d='M3.5 9h17M3.5 15h17'/></svg>"); }
   #fly { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M8 5v14l11-7z' fill='%23000'/></svg>"); }
   #fly.on { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M8 5.5v13M16 5.5v13' stroke-width='3.4'/></svg>"); }
-  #sharper { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M13 3 5 13.5h6L10 21l8-10.5h-6z'/></svg>"); }
   #more { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M12 8v8M8 12h8'/></svg>"); }
   #again { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M4 12a8 8 0 1 0 2.6-5.9M4 4v4.5h4.5'/></svg>"); }
   #stop { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='m5 12.5 4.5 4.5L19 7.5'/></svg>"); }
@@ -128,7 +126,6 @@
 <dialog id="better" aria-labelledby="better-title">
   <form method="dialog">
     <h1 id="better-title">Improve</h1>
-    <button id="sharper"><b>Sharper preview</b><span id="sharper-time"></span></button>
     <button id="full"><b>Full quality</b><span>Several minutes, every detail of the photos</span></button>
     <button id="server"><b>Full quality on the server</b><span>Sends the photos to a computer that makes the splat in a few minutes, then deletes them<i id="server-queue" style="font-style: normal"></i></span></button>
   </form>
