@@ -136,6 +136,6 @@ async function keep(scan, run, [thumb, ...sog]) {
   const rec = (await listCaptures()).find((c) => c.created === scan);
   if (!rec) return;   // deleted meanwhile
   const { name, link, spaceId } = runsOf(rec, await listRuns()).best || {}, id = `full_${scan}`, now = Date.now();
-  await saveRun({ name, link, spaceId, ...run, id, scan, full: true, ownSrc: true, photos: rec.files.length, createdAt: now, updatedAt: now, thumb, sog: new Blob(sog) });
+  await saveRun({ name, link, spaceId, behind: !!(link || spaceId), ...run, id, scan, full: true, ownSrc: true, photos: rec.files.length, createdAt: now, updatedAt: now, thumb, sog: new Blob(sog) });
   await dropFull(scan, id);
 }

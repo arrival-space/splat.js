@@ -8,7 +8,7 @@
 import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
 import { saveCapture, loadLastCapture, saveRun, patchRun, previewId } from './store.js';
-import { hasToken, onLogin } from './arrival.js';
+import { hasToken, onLogin, addressIs } from './arrival.js';
 import { qrSvg } from './qr.js';
 import { Guide } from './tips.js';
 import { feelGravity, upNow } from './gravity.js';
@@ -513,6 +513,7 @@ async function scanMore() {
     if (splats.trainer) splats.place(walked, frame);
   }
   forget(created);
+  addressIs(null);   // the link shows less than there will be
   full = false;
   preview = review = path = pose = packed = stored = null;
   flown = 0;
@@ -737,6 +738,7 @@ async function makeLink(go, inAccount) {
       $('sh-url').value = link.link;
       $('sh-code').innerHTML = qrSvg(link.link);
       $('sh-copy').textContent = 'Copy link';
+      addressIs(link.link, title);
     }
   } catch (e) {
     console.error('share', e);

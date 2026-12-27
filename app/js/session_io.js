@@ -76,7 +76,7 @@ export function buildReconJson(S) {
       names: (S.loadedFiles || []).map((f) => f.name),
       // absolute URLs where the images live (preset runs resolve against the
       // deployment's data root — own captures have no URL and stay names-only)
-      urls: (S.loadedFiles || []).map((f) => f.url ? new URL(f.url, location.href).href : null),
+      urls: (S.loadedFiles || []).map((f) => f.url ? new URL(f.url, document.baseURI).href : null),
     },
     stats: {
       minutes: S.minutes || 0,

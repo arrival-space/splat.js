@@ -74,6 +74,31 @@ const loginPage = () => (location.origin === 'https://arrival.space' ? 'https://
  *  for the preview a chat shows (backend splatjs_shares.js) and goes on to the viewer. */
 export const shareLink = (spaceId) => (location.origin === 'https://arrival.space' ? `https://arrival.space/splat-${spaceId}` : `${appPage()}?space=${spaceId}`);
 
+/** what names a scene in the viewer's address */
+export const SCENE = ['space', 'model', 'recon', 'frame', 'cmp'];
+
+let own = null;   // the page's address, title and canonical link before it had a scene's
+
+/** The page's address is the link of what it shows, so the browser's own Share and a copied
+ *  address lead there (an iPhone shares the canonical one). Without a link its own again.
+ *  bar: false leaves the address bar. */
+export function addressIs(link, title, bar = true) {
+  if (window.parent !== window || !(link || own)) return;
+  const tag = document.querySelector('link[rel=canonical]');
+  if (!own) {
+    const u = new URL(location.href);
+    for (const k of SCENE) u.searchParams.delete(k);
+    own = { href: u.href, title: document.title, canonical: tag && tag.href };
+    // the link is another folder's: what the page still loads, and its way home, are not
+    if (!document.querySelector('base')) document.head.prepend(Object.assign(document.createElement('base'), { href: new URL('.', location.href).href }));
+  }
+  document.title = link ? `${title} · Splat.js` : own.title;
+  if (tag) tag.href = link || own.canonical;
+  const to = link || own.href;
+  // on the home screen there is no address bar, and another folder would open a browser over the app
+  if (bar && new URL(to).origin === location.origin && !matchMedia('(display-mode: standalone)').matches) history.replaceState(history.state, '', to);
+}
+
 /** RFC 7591 dynamic registration, once per origin+API host. */
 async function getClient() {
   const cached = localStorage.getItem(LS_CLIENT);

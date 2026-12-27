@@ -70,7 +70,8 @@ const tx1 = (d, mode, fn) => new Promise((res, rej) => {
 /** rec: { id, name, status: 'training'|'finished', createdAt, updatedAt,
  *  iter, maxIters, splats, psnr, frames, thumb?: Blob, sog?: Blob,
  *  recon?: object, scan?: created of the scan it is of, full?: trained on it, not its
- *  preview, photos?: how many the scan had then } */
+ *  preview, photos?: how many the scan had then, behind?: its link still shows
+ *  what was shared before it } */
 export async function saveRun(rec) {
   const d = await openDb2();
   await tx1(d, 'readwrite', (s) => s.put(rec));

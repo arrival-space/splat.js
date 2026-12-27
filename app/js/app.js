@@ -15,7 +15,7 @@ import { saveCapture, loadLastCapture, listCaptures } from './store.js';
 import { zipStore } from './zip.js';
 import { readCapture, shareButton } from './capture_file.js';
 import { qrSvg } from './qr.js';
-import { sendToArrival, getToken, hasToken, focusSignIn, onLogin, shareLink, API_BASE } from './arrival.js';
+import { sendToArrival, getToken, hasToken, focusSignIn, onLogin, shareLink, addressIs, SCENE, API_BASE } from './arrival.js';
 import { scanFromPhone } from './relay.js';
 import { lookForServer, connect, sendScan, follow, jobOf, canSend, sayJob } from './server.js';
 import { log, onLeave } from './stats.js';
@@ -640,7 +640,7 @@ function boot() {
   else if (mp.has('capture')) startCapture(+mp.get('capture'));
   else if (mp.has('scan')) openScanned(+mp.get('scan'));
   else if (mp.get('space')) restoreShared(mp.get('space'));
-  else if (mp.get('model')) restoreSession({ url: mp.get('model'), reconUrl: mp.get('recon') });
+  else if (mp.get('model')) addressIs(location.href, 'Shared splat'), restoreSession({ url: mp.get('model'), reconUrl: mp.get('recon') });
   else mountWall();
   if (location.hash.startsWith('#server=')) connectServer(location.hash.slice(8));
   else follow(fromServer);
@@ -1013,11 +1013,14 @@ function tileMenu(btn, items) {
 }
 
 /** a stored result into the viewer, whose Train button reads the record */
-const openRun = (r) => restoreSession({
+const openRun = async (r) => {
+  await restoreSession({
   url: URL.createObjectURL(r.sog),
   reconUrl: URL.createObjectURL(new Blob([JSON.stringify(r.recon)], { type: 'application/json' })),
   localRun: r,
-});
+  });
+  if (r.behind) flash('The link of this scan still shows the preview. Press Share to share this one.', 9000);
+};
 
 /** a finished run: compressed, or the trainer's own state, which the viewer can compress */
 function openKept(r) {
@@ -1853,6 +1856,7 @@ async function avatarPrep(gen) {
 
 async function startPrep() {
   document.getElementById('failcard')?.remove();
+  addressIs(null);
   // consume the detail-card history entry — Back during a run must not
   // resurrect a card that no longer applies
   if (history.state && history.state.sj) history.replaceState(null, '');
@@ -1861,9 +1865,8 @@ async function startPrep() {
   // flags (?iters, ?ipf, ?api …) describe this run and stay.
   {
     const u = new URL(location.href);
-    const scene = ['space', 'model', 'recon', 'frame', 'cmp'];
-    if (scene.some((k) => u.searchParams.has(k))) {
-      for (const k of scene) u.searchParams.delete(k);
+    if (SCENE.some((k) => u.searchParams.has(k))) {
+      for (const k of SCENE) u.searchParams.delete(k);
       history.replaceState(history.state, '', u);
     }
   }
@@ -2533,7 +2536,7 @@ function startTraining() {
       await dropFull(scan, S.runId, true);
       const { name = S.preset.title || S.preset.name, link, spaceId } = (await listRuns()).find((r) => r.id === previewId(scan)) || {};
       runName = name;
-      of = { scan, full: true, photos: S.preset.photos || S.photos.length, link, spaceId };
+      of = { scan, full: true, photos: S.preset.photos || S.photos.length, link, spaceId, behind: !!(link || spaceId) };
     }
     await saveRun({
       ...of, id: S.runId, name: runName,
@@ -3031,6 +3034,7 @@ async function restoreSession(src) {
     // the viewer is a navigable state: Back returns to the wall, never to
     // whatever page happened to precede the app
     if (!(history.state && history.state.sj)) history.pushState({ sj: 'viewer' }, '');
+    if (S._localRun) addressIs(linkTo(S._localRun), S._localRun.name);
     $('start').hidden = true;
     flash('Loading the model …', 120000);
     // SOG + recon: the lite viewer — the engine renders the compressed splat
@@ -3598,7 +3602,7 @@ async function cleanRun() {
   if (!made) return;
   // a shared splat is not this one any more: Share offers to update it
   const sourceSpace = run.spaceId || run.sourceSpace;
-  const now = { sog: made.sog, splats: made.n, recon: { ...run.recon, splats: made.n }, clean: made.marks && { sog: (run.clean || run).sog, marks: made.marks }, sourceSpace, spaceId: null, link: null };
+  const now = { sog: made.sog, splats: made.n, recon: { ...run.recon, splats: made.n }, clean: made.marks && { sog: (run.clean || run).sog, marks: made.marks }, sourceSpace, spaceId: null, link: null, behind: false };
   await patchRun(id, now);
   was.dispose();
   S.gen++;
@@ -3765,6 +3769,7 @@ async function continueLocalRun(viewOnly = false) {
   S._fromSpace = null;
   S.sourceSpace = lr.spaceId || lr.sourceSpace || null;
   S._thumbsUrl = null; S._thumbPack = null;
+  addressIs(null);
   if (history.state && history.state.sj) history.replaceState(null, '');
   S.plyBlob = null; S.sogBlob = null;
   // keep the source identity: own captures stay '__own' (the next resume goes
@@ -3828,6 +3833,7 @@ async function continueLocalRun(viewOnly = false) {
     S.psnrTrain = lr.psnr ?? null;
     S.splats = g.n;
     S.trainT0 = performance.now();
+    if (linkTo(lr)) addressIs(linkTo(lr), lr.name);
     enterDone();
     flash(`${fmt(g.n)} splats — Compress turns this into a shareable .sog`, 6000);
     return;
@@ -4354,7 +4360,7 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
         onProgress: pct,
       });
       // the run on this device is now that scene: same name, and it knows its space
-      const made = { link, ...(guest ? {} : { spaceId }) };
+      const made = { link, behind: false, ...(guest ? {} : { spaceId }) };
       try {
         const runId = rec ? rec.id : S.runId;
         if (runId) { const { patchRun } = await import('./store.js'); await patchRun(runId, { name: title, ...made }); }
@@ -4363,7 +4369,9 @@ function shareDialog(rec = null, { downloadsOnly = false, link = false } = {}) {
       } catch (e) { console.warn('run record not updated', e); }
       // the scene on screen is that space now: its button becomes the link,
       // so a second press can no longer make a second space
-      if (!guest && S.session && (!rec || rec === S._localRun)) {
+      const shown = S.session && (!rec || rec === S._localRun);
+      if (shown) addressIs(link, title);
+      if (!guest && shown) {
         S.share = { id: spaceId, title, privacy };   // what it chose, so the card need not ask
         renderControls();
       }
@@ -4454,6 +4462,11 @@ async function renderShareThumb() {
   }
 }
 
+/** a shared scene goes by its link; with more in the address than the scene, that stays there */
+function nameShare() {
+  addressIs(shareLink(S.share.id), S.share.title, [...new URLSearchParams(location.search).keys()].every((k) => k === 'space'));
+}
+
 /** ?space=<id>: a shared creation — resolve it (public endpoint, honors the
  *  space's privacy) and present it like a finished run. */
 async function restoreShared(spaceId) {
@@ -4463,6 +4476,7 @@ async function restoreShared(spaceId) {
     const { resolveShare } = await import('./share.js');
     const sh = await resolveShare(spaceId);
     S.share = { id: spaceId, title: sh.title, spaceClosed: sh.spaceClosed };
+    nameShare();
     // the tile's image is already in the browser cache — let it stand in
     // for the model while the SOG streams
     const heroSrc = (sh.splatjs && sh.splatjs.thumbUrl) || sh.screenshotUrl;
@@ -4607,6 +4621,7 @@ function closeDetailCard() {
 /** Tear the restored viewer down and land on the wall — the SPA counterpart
  *  of the old full-page navigation home. */
 function closeViewerToHome() {
+  addressIs(null);
   stopTour();
   runEnds('left');
   try { S.session && S.session.dispose(); } catch (e) { /* view-only facade */ }
@@ -5046,7 +5061,9 @@ async function ensureErrRender(key) {
  *  focus and compare mode — a refresh lands exactly here. */
 function syncFrameUrl() {
   if (S.state !== 'done') return;
-  const u = new URL(location.href);
+  let u = new URL(location.href);
+  const byLink = S.share && !S._localRun && u.href.split('?')[0] === shareLink(S.share.id);   // arrival.space/splat-…: no place for a frame
+  if (byLink && S.atFrame >= 0) u = new URL(`index.html?space=${S.share.id}`, document.baseURI);
   if (!u.searchParams.has('space') && !u.searchParams.has('model')) return;
   if (S.atFrame >= 0) {
     u.searchParams.set('frame', String(S.sel));
@@ -5056,6 +5073,7 @@ function syncFrameUrl() {
     u.searchParams.delete('cmp');
   }
   history.replaceState(null, '', u);
+  if (S.atFrame < 0 && S.share && !S._localRun) nameShare();
 }
 
 function goToFrame(i) {
