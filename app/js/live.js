@@ -429,7 +429,7 @@ function fly() {
 function made() {
   making = false;
   if (preview) preview.at = null;   // drawn once more, now that it is done
-  if (path && !review) fly();   // turned by hand: not taken away from where somebody looks
+  if (path) fly();
   else look();
   keepPreview();
 }
