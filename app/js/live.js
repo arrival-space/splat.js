@@ -7,6 +7,7 @@
 // This page reads the camera and draws; live_worker.js does the rest.
 import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
+import { PhotoLay } from './photolay.js';
 import { saveCapture, loadLastCapture, saveRun, patchRun, previewId } from './store.js';
 import { hasToken, onLogin } from './arrival.js';
 import { qrSvg } from './qr.js';
@@ -36,13 +37,14 @@ const middle = (a) => at(a, 0.5);
 const pair = (a) => `${at(a, 0.5).toFixed(0)}/${at(a, 0.95).toFixed(0)}`;
 
 const splats = !new URLSearchParams(location.search).has('points') && navigator.gpu && new LiveSplats($('grown'));   // trained along the way; ?points: without, to compare
-let cloud, workers, stream, frame = null;      // frame: { w, h, f }
+let cloud, lay, workers, stream, frame = null;      // frame: { w, h, f }
 let wider = null, wide = false;   // the camera with the ultra-wide lens, if there is one: { id, zoom } · it is on
 let tick = 0;                     // the next camera frame's callback
 let walked = null;                // the keyframes as the tracker has them: after Done the scan is turned upright
 let pump = null, busy = false, waiting = false, id = 0, last = 0, sent = new Map();
 let state = 'init', segment = 0, pose = null, everTracked = false, lost = 0, found = 0, keyframes = 0;
-let lostAt = 0;                   // when the place was lost, while it is
+let lostAt = 0, pausedAt = -Infinity;   // when the place was lost, while it is · when the screen last said so
+const BLINK = 600;                // ms: lost for less than that is not worth a word
 const gaps = [];                  // seconds from each loss to being found again
 let views = [], nearest = null;   // the last keyframes' pictures [{ at, cv }] · how far the best search got while lost
 let turned = false, size = '';    // the phone is held the other way than at the start · the camera's picture
@@ -73,8 +75,7 @@ let linking = false;              // it is on its way to its link
 const SAY = {
   ready: 'Line up the first view',
   start: 'Move slowly sideways',
-  lost: 'Lost the place. Go back to this view',
-  going: 'Point at something already scanned',
+  found: 'Found it, go on',
   turned: 'Turn the phone back the way it was',
   again: 'Starting over. Move slowly sideways',
 };
@@ -169,7 +170,7 @@ function showView() {
 function lineUp() {
   if (workers) for (const k of Object.values(workers)) k.terminate();
   dropPictures();
-  sent.clear(); cloud.clear(); if (splats) splats.empty();
+  sent.clear(); cloud.clear(); lay.clear(); if (splats) splats.empty();
   begun = busy = turned = everTracked = cameraOn = going = false;
   state = 'init'; pose = nearest = kept = link = stored = null; created = 0; full = false;
   segment = lost = found = keyframes = share = left = encoding.n = gaps.length = 0;
@@ -233,7 +234,7 @@ const on = {
     ms.back.push(performance.timeOrigin + now - m.ended);
     sent.delete(m.id);
     if (done) return;
-    if (m.segment !== segment) { segment = m.segment; cloud.clear(); if (splats) splats.empty(); photos = []; views = []; share = left = 0; guide.clear(); }
+    if (m.segment !== segment) { segment = m.segment; cloud.clear(); lay.clear(); if (splats) splats.empty(); photos = []; views = []; share = left = 0; guide.clear(); }
     if (m.lost > lost) { lostAt = now; nearest = null; showView(); }   // it can be found again within the same frame
     if (m.searched && (!nearest || m.searched.agreed - nearest.agreed || m.searched.matched - nearest.matched) > 0) nearest = m.searched;
     if (m.found > found) { gaps.push((now - lostAt) / 1000); if (going) lockExposure(stream.getVideoTracks()[0]).catch(() => {}); going = false; }
@@ -281,7 +282,11 @@ function look() {
   $('stop').disabled = !enough();
   $('lens').hidden = begun || !wider;
   $('lens').textContent = wide ? 'Normal lens' : 'Wide lens';
-  $('camera').hidden = $('stop').hidden = !begun || done;
+  const now = performance.now(), paused = begun && !done && !turned && state === 'lost' && (going || now - lostAt > BLINK);
+  if (paused) pausedAt = now;
+  sayPaused(paused);
+  $('camera').hidden = !begun || done || paused;
+  $('stop').hidden = !begun || done;
   $('fly').hidden = !done || making || !path;
   $('fly').textContent = flown ? 'Pause' : 'Fly';
   $('fly').classList.toggle('on', !!flown);
@@ -302,10 +307,22 @@ function look() {
   sayPhotos();
   $('camera').textContent = cameraOn ? 'Splats' : 'Camera';
   $('camera').classList.toggle('points', cameraOn);
-  $('last').hidden = $('again').hidden = done || state !== 'lost';
+  $('again').hidden = !paused;
   $('say').textContent = done ? (making ? '' : name())
-    : begun && !turned && state === 'tracking' ? guide.say(performance.now(), { photos, enough: ENOUGH, left: cameraOn ? 0 : left, poses: cloud.poses })
-    : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state === 'lost' ? 'lost' : everTracked ? 'again' : 'start'];
+    : paused ? '' : begun && !turned && state === 'tracking' ? now - pausedAt < 1500 ? SAY.found : guide.say(now, { photos, enough: ENOUGH, left: cameraOn ? 0 : left, poses: cloud.poses })
+    : state === 'lost' && !turned ? '' : SAY[!begun ? 'ready' : turned ? 'turned' : everTracked ? 'again' : 'start'];
+}
+
+/** The place is lost and nothing is scanned: large, with the view to go back to beside the camera's */
+function sayPaused(on) {
+  if (on === !$('paused').hidden) return;
+  document.body.classList.toggle('lost', on);
+  $('paused').hidden = $('last').hidden = !on;
+  if (!on) return;
+  document.body.style.setProperty('--tall', frame.h / frame.w);
+  const [b, p] = $('paused').children;
+  b.textContent = going ? 'Go back to your scan' : 'Scan paused';
+  p.textContent = going ? 'Point at a place you scanned before.' : 'It lost track of where you are. Turn back until both pictures match.';
 }
 
 /** the line under the title */
@@ -359,6 +376,7 @@ function paint(now) {
     const grown = splats && !done && !cameraOn && p && splats.frame(p, frame);
     $('grown').hidden = !grown;
     cloud.draw(grown ? null : p, frame, now);   // points until there are splats
+    if (p) lay.draw(photos, p, frame, cloud, now);
   }
   painted = now;
 }
@@ -833,6 +851,7 @@ $('go').addEventListener('click', async () => {
   $('go').disabled = true;
   try {
     cloud = cloud || new PointView($('cloud'));
+    lay = lay || new PhotoLay(cloud.gl);
     await feelGravity();
     await start();
     requestAnimationFrame(paint);

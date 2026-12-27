@@ -17,8 +17,17 @@
   canvas { touch-action: none; }
   #corners, #first, #grown { pointer-events: none; }
   #grown { mix-blend-mode: screen; }   /* where nothing is yet, the camera's picture shows */
-  #last { inset: auto auto calc(92px + env(safe-area-inset-bottom)) 16px; width: 34vw; max-width: 180px; height: auto;
-    border: 2px solid var(--accent); border-radius: 10px; pointer-events: none; }
+  /* the place is lost: two pictures beside each other, where to go back to and what the camera sees */
+  #paused { position: fixed; left: 0; right: 0; bottom: calc(50% + var(--ph) / 2 + 52px); padding: 0 24px; text-align: center; }
+  #paused b { display: block; font-size: 26px; color: #f2a03f; }
+  #paused p { margin: 6px 0 0; font-size: 16px; }
+  .lost { --pw: min(44vw, 38vh / var(--tall)); --ph: calc(var(--pw) * var(--tall)); }
+  .lost #view, #last { width: var(--pw); height: var(--ph); inset: calc(50% - var(--ph) / 2) auto auto calc(50% + 5px); border-radius: 14px; box-sizing: border-box; object-fit: cover; transition: none; }
+  .lost #view { border: 3px solid #f2a03f; }
+  #last { left: calc(50% - 5px - var(--pw)); border: 3px solid var(--accent); }
+  #paused span { position: fixed; top: calc(50% - var(--ph) / 2 - 30px); width: var(--pw); font-size: 14px; font-weight: 600; }
+  #paused .there { left: calc(50% - 5px - var(--pw)); color: var(--accent); }
+  #paused .here { left: calc(50% + 5px); color: #f2a03f; }
   .top { position: fixed; left: 0; right: 0; top: 0; padding: calc(10px + env(safe-area-inset-top)) 56px 24px; pointer-events: none; text-shadow: 0 0 5px #000;
     background: linear-gradient(rgba(7, 9, 9, .75), rgba(7, 9, 9, 0)); text-align: center; }
   #say { font-size: 17px; font-weight: 600; min-height: 1.45em; }
@@ -113,6 +122,7 @@
 <canvas id="first" hidden></canvas>
 <canvas id="corners"></canvas>
 <canvas id="last" hidden></canvas>
+<div id="paused" role="alert" hidden><b></b><p></p><span class="there">Go back to this</span><span class="here">Camera now</span></div>
 <div class="top"><div id="say"></div><div id="photos" hidden></div><div id="err2"></div><div id="numbers"></div></div>
 <div id="making" role="status" hidden><b>Making the preview</b><span id="step"></span><div class="bar"><i id="bar"></i></div><span id="time"></span></div>
 <div class="bottom" id="bottom" hidden>
