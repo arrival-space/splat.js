@@ -7,7 +7,6 @@
 // This page reads the camera and draws; live_worker.js does the rest.
 import { lockExposure } from './camera.js';
 import { PointView, orbit } from './pointview.js';
-import { PhotoLay } from './photolay.js';
 import { saveCapture, loadLastCapture, saveRun, patchRun, previewId } from './store.js';
 import { hasToken, onLogin } from './arrival.js';
 import { qrSvg } from './qr.js';
@@ -37,7 +36,7 @@ const middle = (a) => at(a, 0.5);
 const pair = (a) => `${at(a, 0.5).toFixed(0)}/${at(a, 0.95).toFixed(0)}`;
 
 const splats = !new URLSearchParams(location.search).has('points') && navigator.gpu && new LiveSplats($('grown'));   // trained along the way; ?points: without, to compare
-let cloud, lay, workers, stream, frame = null;      // frame: { w, h, f }
+let cloud, workers, stream, frame = null;      // frame: { w, h, f }
 let wider = null, wide = false;   // the camera with the ultra-wide lens, if there is one: { id, zoom } · it is on
 let tick = 0;                     // the next camera frame's callback
 let walked = null;                // the keyframes as the tracker has them: after Done the scan is turned upright
@@ -170,7 +169,7 @@ function showView() {
 function lineUp() {
   if (workers) for (const k of Object.values(workers)) k.terminate();
   dropPictures();
-  sent.clear(); cloud.clear(); lay.clear(); if (splats) splats.empty();
+  sent.clear(); cloud.clear(); if (splats) splats.empty();
   begun = busy = turned = everTracked = cameraOn = going = false;
   state = 'init'; pose = nearest = kept = link = stored = null; created = 0; full = false;
   segment = lost = found = keyframes = share = left = encoding.n = gaps.length = 0;
@@ -234,7 +233,7 @@ const on = {
     ms.back.push(performance.timeOrigin + now - m.ended);
     sent.delete(m.id);
     if (done) return;
-    if (m.segment !== segment) { segment = m.segment; cloud.clear(); lay.clear(); if (splats) splats.empty(); photos = []; views = []; share = left = 0; guide.clear(); }
+    if (m.segment !== segment) { segment = m.segment; cloud.clear(); if (splats) splats.empty(); photos = []; views = []; share = left = 0; guide.clear(); }
     if (m.lost > lost) { lostAt = now; nearest = null; showView(); }   // it can be found again within the same frame
     if (m.searched && (!nearest || m.searched.agreed - nearest.agreed || m.searched.matched - nearest.matched) > 0) nearest = m.searched;
     if (m.found > found) { gaps.push((now - lostAt) / 1000); if (going) lockExposure(stream.getVideoTracks()[0]).catch(() => {}); going = false; }
@@ -376,7 +375,6 @@ function paint(now) {
     const grown = splats && !done && !cameraOn && p && splats.frame(p, frame);
     $('grown').hidden = !grown;
     cloud.draw(grown ? null : p, frame, now);   // points until there are splats
-    if (p) lay.draw(photos, p, frame, cloud, now);
   }
   painted = now;
 }
@@ -851,7 +849,6 @@ $('go').addEventListener('click', async () => {
   $('go').disabled = true;
   try {
     cloud = cloud || new PointView($('cloud'));
-    lay = lay || new PhotoLay(cloud.gl);
     await feelGravity();
     await start();
     requestAnimationFrame(paint);

@@ -1,16 +1,18 @@
 // live_splats.js — splats while the scan goes on (live.js): one small trainer that runs along. The
 // points become splats as they are found, the photographs go into places kept free for them, and it
 // trains in the time the GPU has left: one batch between two pictures on the screen, and the next
-// only when that one is done. For looking at only; the preview after Done starts anew.
+// only when that one is done. On what is on the screen: with all the photographs in turn it stays a blur. For looking at only; the preview after Done starts anew.
 import { GSTrainer } from '../../src/index.js';
 import { anchored } from '../../src/live/tracker.js';
+import { centre } from '../../src/live/coverage.js';
 import { half } from './preview.js';
 
 const PLACES = 48;                // for photographs; when they are taken, later ones take the place of one chosen at random
 const SPLATS = 50000;             // at most
+const NEAR = 3;                   // photographs trained on, of those taken about from here
 const BATCH_MS = 7;               // of training between two pictures
 const VIEW = 1.6e5;               // pixels drawn: they are soft, and the time is better spent on training
-const STRIDE = 16, WIDE = 2.2;    // floats a splat · its size to begin with, in pixels of the tracker's frame
+const STRIDE = 16, WIDE = 1.8;    // floats a splat · its size to begin with, in pixels of the tracker's frame
 const logit = (p) => Math.log(p / (1 - p)), within = (x) => Math.min(0.98, Math.max(0.02, x));
 
 export class LiveSplats {
@@ -20,12 +22,12 @@ export class LiveSplats {
   empty() {
     this.fresh = [];              // splats on their way in, as the trainer has them
     this.photos = [];             // by place
+    this.ready = new Set();       // the places whose photograph has its pose
     this.seen = 0;
     this.steps = 1; this.ms = 0; this.next = 0;   // when it may go on
     const { trainer: tr } = this;
     if (!tr) return;
     tr.n = 1; tr.iter = 0;
-    tr.excluded = new Set(tr.camMeta.keys());
     for (const b of [tr.bufM, tr.bufV]) tr.device.queue.writeBuffer(b, 0, new Float32Array(tr.cap * STRIDE));
   }
 
@@ -35,7 +37,7 @@ export class LiveSplats {
     if (this.trainer) return;
     try {
       const k = 240 / Math.max(vw, vh), w = Math.ceil(vw * k) + 1, h = Math.ceil(vh * k) + 1, view = Math.ceil(Math.sqrt(3 * VIEW));
-      const tr = await GSTrainer.create({ shDeg: 0, maxSplats: SPLATS, capMult: SPLATS, maxIters: 20000, lrDecayMax: 8000, tileSsim: 0, opacityReg: 0, epochs: true, sizeLrScale: 4, posLrScale: 1.5, lowMem: true });
+      const tr = await GSTrainer.create({ shDeg: 0, maxSplats: SPLATS, capMult: SPLATS, maxIters: 20000, lrDecayMax: 8000, tileSsim: 0.15, opacityReg: 0, epochs: true, sizeLrScale: 8, posLrScale: 2, turnLrScale: 5, lowMem: true });
       const cams = Array.from({ length: PLACES }, () => ({ R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], f: w, cx: w / 2, cy: h / 2, imgIdx: 0 }));
       const one = new Float32Array(STRIDE);
       one.set([0, 0, -1, -7, -7, -7, 1, 0, 0, 0, 0, 0, 0, -9]);   // it wants one to begin with: behind the camera, and nothing to see of it
@@ -84,6 +86,7 @@ export class LiveSplats {
     const im = half(photo.seen.frame), at = this.seen < PLACES ? this.seen : Math.floor(Math.random() * PLACES), meta = tr.camMeta[at];
     this.seen++;
     this.photos[at] = { photo, im };
+    this.ready.delete(at);
     Object.assign(meta, { w: im.tw, h: im.th, cx: im.tw / 2, cy: im.th / 2 });
     tr._writePicture(meta, im.rgba, null);
   }
@@ -94,7 +97,7 @@ export class LiveSplats {
     this.photos.forEach(({ photo, im }, i) => {
       Object.assign(tr.camMeta[i], anchored(photo.at, poses), { f: frame.f * im.tw / frame.w });
       tr.camUniforms[i] = tr._camUniform(tr.camMeta[i], 1, tr.camMeta[i].offset, i);
-      tr.excluded.delete(i);
+      this.ready.add(i);
     });
   }
 
@@ -116,16 +119,28 @@ export class LiveSplats {
     }
   }
 
+  /** the places of the photographs taken nearest to a pose and looking the same way. The scan's unit
+   *  is how far away things were in its first view */
+  near(pose) {
+    const { camMeta } = this.trainer, C = centre(pose), off = (i) => {
+      const m = camMeta[i], D = centre(m);
+      return Math.hypot(C[0] - D[0], C[1] - D[1], C[2] - D[2]) + 1.5 * (1 - m.R[6] * pose.R[6] - m.R[7] * pose.R[7] - m.R[8] * pose.R[8]);
+    };
+    return [...this.ready].map((i) => [off(i), i]).sort((a, b) => a[0] - b[0]).slice(0, NEAR).map(([, i]) => i);
+  }
+
   /** once for every picture on the screen: draws from the pose, then trains a little.
    *  true when there are splats to be seen */
   frame(pose, frame) {
     const { trainer: tr, canvas: { width: w, height: h } } = this;
-    if (!tr || tr.excluded.size > PLACES - 4) return false;
+    if (!tr || this.ready.size < 4) return false;
     const from = performance.now();
     if (from < this.next) return true;
     this.next = Infinity;
     this.grow();
     tr.renderView({ ...pose, f: frame.f * Math.max(w / frame.w, h / frame.h), cx: w / 2, cy: h / 2, w, h }, this.ctx);
+    const near = this.near(pose);
+    tr.excluded = { has: (i) => !near.includes(i) };
     for (let i = 0; i < this.steps; i++) tr.stepOnce();
     tr.device.queue.onSubmittedWorkDone().then(() => {
       const now = performance.now(), took = now - from;

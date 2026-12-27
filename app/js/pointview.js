@@ -20,29 +20,24 @@ precision mediump float;
 in vec3 col; out vec4 o;
 void main() { vec2 d = gl_PointCoord - 0.5; if (dot(d, d) > 0.25) discard; o = vec4(col, 1.0); }`;
 
-export const mul = (A, B) => { const o = new Float32Array(9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) o[i * 3 + j] = A[i * 3] * B[j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j]; return o; };
-export const tr = (A) => [A[0], A[3], A[6], A[1], A[4], A[7], A[2], A[5], A[8]];
-export const app = (A, v) => [0, 3, 6].map((k) => A[k] * v[0] + A[k + 1] * v[1] + A[k + 2] * v[2]);
-
-/** a program of a vertex and a fragment shader, and where its uniforms are */
-export function program(gl, vs, fs, uniforms) {
-  const pr = gl.createProgram();
-  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-    const s = gl.createShader(type);
-    gl.shaderSource(s, src); gl.compileShader(s);
-    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-    gl.attachShader(pr, s);
-  }
-  gl.linkProgram(pr);
-  return { pr, u: Object.fromEntries(uniforms.map((n) => [n, gl.getUniformLocation(pr, n)])) };
-}
+const mul = (A, B) => { const o = new Float32Array(9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) o[i * 3 + j] = A[i * 3] * B[j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j]; return o; };
+const tr = (A) => [A[0], A[3], A[6], A[1], A[4], A[7], A[2], A[5], A[8]];
+const app = (A, v) => [0, 3, 6].map((k) => A[k] * v[0] + A[k + 1] * v[1] + A[k + 2] * v[2]);
 
 export class PointView {
   constructor(canvas) {
     this.canvas = canvas;
     const gl = this.gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false });
     if (!gl) throw new Error('no WebGL2 here');
-    Object.assign(this, program(gl, VS, FS, ['R', 't', 'proj', 'look']));
+    const pr = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(pr, s);
+    }
+    gl.linkProgram(pr); gl.useProgram(pr);
+    this.u = Object.fromEntries(['R', 't', 'proj', 'look'].map((n) => [n, gl.getUniformLocation(pr, n)]));
     gl.enable(gl.DEPTH_TEST);
     this.clear();
   }
@@ -87,7 +82,6 @@ export class PointView {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (!pose) return;
-    gl.useProgram(this.pr);
     const s = Math.max(canvas.width / w, canvas.height / h);   // canvas px per frame px
     gl.uniform2f(u.proj, 2 * f * s / canvas.width, 2 * f * s / canvas.height);
     for (const b of this.batches) {
