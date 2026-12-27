@@ -69,13 +69,15 @@ const tx1 = (d, mode, fn) => new Promise((res, rej) => {
 
 /** rec: { id, name, status: 'training'|'finished', createdAt, updatedAt,
  *  iter, maxIters, splats, psnr, frames, thumb?: Blob, sog?: Blob,
- *  recon?: object, scan?: created of the scan it is the preview of } */
+ *  recon?: object, scan?: created of the scan it is of, full?: trained on it, not its
+ *  preview, photos?: how many the scan had then } */
 export async function saveRun(rec) {
   const d = await openDb2();
   await tx1(d, 'readwrite', (s) => s.put(rec));
   pruneRuns().catch(() => {});
 }
 
+/** false when it could not be written */
 export async function patchRun(id, patch) {
   try {
     const d = await openDb2();
@@ -87,9 +89,10 @@ export async function patchRun(id, patch) {
         if (rq.result) s.put({ ...rq.result, ...patch, updatedAt: Date.now() });
       };
       tx.oncomplete = () => { d.close(); res(); };
-      tx.onerror = () => { d.close(); rej(tx.error); };
+      tx.onerror = tx.onabort = () => { d.close(); rej(tx.error); };
     });
-  } catch { /* storage is best-effort — never disturb a run */ }
+    return true;
+  } catch (e) { console.warn('run not written', e); return false; }   // best-effort — never disturb a run
 }
 
 export async function listRuns() {
@@ -115,8 +118,21 @@ async function pruneRuns() {
 /** the run a live scan's preview is kept as; it goes when the scan goes */
 export const previewId = (created) => `scan_${created}`;
 
+/** What there is of a scan: its preview, the newest full training, one that was paused, and which
+ *  of them to show: the full one, unless photographs came in since. */
+export function runsOf(rec, runs) {
+  const mine = rec.scan ? runs.filter((r) => r.scan === rec.created) : [];
+  const preview = mine.find((r) => !r.full), full = mine.find((r) => r.full && r.status === 'finished' && r.recon && (r.sog || r.state));
+  return { preview, full, paused: mine.find((r) => r.full && r.status !== 'finished' && r.recon && r.state), best: full && !(preview && full.photos < rec.files.length) ? full : preview };
+}
+
+/** a scan keeps one full training: the others go, or only those that never finished */
+export async function dropFull(scan, but, unfinished = false) {
+  for (const r of await listRuns()) if (r.scan === scan && r.full && r.id !== but && !(unfinished && r.status === 'finished')) await deleteRun(r.id);
+}
+
 export async function deleteCapture(rec) {
-  if (rec.scan) await deleteRun(previewId(rec.created));
+  if (rec.scan) for (const r of await listRuns()) if (r.scan === rec.created) await deleteRun(r.id);
   try {
     const d = await openDb2();
     await new Promise((res, rej) => {

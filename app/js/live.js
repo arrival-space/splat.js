@@ -574,9 +574,9 @@ async function keepPhotos() {
  *  finished, and as it is when the page is left before. */
 async function keepPreview() {
   const of = preview;
-  if (!of || !saved() || full) return;   // the store has the better one
+  if (!of || !saved()) return;
   await pack();
-  if (preview !== of || !packed || packed === stored || full) return;
+  if (preview !== of || !packed || packed === stored) return;
   const { sog, recon, thumbBlob: thumb, stats: { splats, iter } } = packed, file = packed, now = Date.now();
   try {
     await saveRun({

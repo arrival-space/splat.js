@@ -5,11 +5,11 @@
 // the scans it sends. Or the phone is connected to a computer for good, by a link of it that is
 // good for one phone (index.html#server=…). The two meet at the relay (relay.js) under two
 // secrets, one for each direction. The phone sends a scan's photographs, and gets the finished
-// splat whenever a page of Splat.js is open: it takes the place of the scan's preview.
+// splat whenever a page of Splat.js is open: it is kept with the scan, beside its preview.
 import { phoneSide, computerSide, newSecret } from './relay.js';
 import { API_BASE } from './arrival.js';
 import { log } from './stats.js';
-import { listCaptures, listRuns, saveRun, previewId } from './store.js';
+import { listCaptures, listRuns, saveRun, runsOf, dropFull } from './store.js';
 
 const KEY = 'splatjs_server';   // { up, down: the secrets, me, jobs: { [scan]: { state, share } }, guest: a place at a computer for everybody }
 const load = () => JSON.parse(localStorage.getItem(KEY) || 'null');
@@ -131,9 +131,11 @@ function listen(fresh) {
   });
 }
 
-/** in place of the preview; what the scan had of a link stays */
+/** beside the preview; what the scan had of a link is its link too */
 async function keep(scan, run, [thumb, ...sog]) {
-  if (!(await listCaptures()).some((c) => c.created === scan)) return;   // deleted meanwhile
-  const id = previewId(scan), was = (await listRuns()).find((r) => r.id === id);
-  await saveRun({ createdAt: Date.now(), ...was, ...run, id, scan, full: true, updatedAt: Date.now(), thumb, sog: new Blob(sog) });
+  const rec = (await listCaptures()).find((c) => c.created === scan);
+  if (!rec) return;   // deleted meanwhile
+  const { name, link, spaceId } = runsOf(rec, await listRuns()).best || {}, id = `full_${scan}`, now = Date.now();
+  await saveRun({ name, link, spaceId, ...run, id, scan, full: true, ownSrc: true, photos: rec.files.length, createdAt: now, updatedAt: now, thumb, sog: new Blob(sog) });
+  await dropFull(scan, id);
 }

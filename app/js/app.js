@@ -326,10 +326,11 @@ function boot() {
     }
     startPrep();
   });
-  $('btn-new').addEventListener('click', (e) => {
+  $('btn-new').addEventListener('click', async (e) => {
     e.stopPropagation();
     // the app's run: Back is the way back to its Space, without a splat
     if (S.embed) { leaveHandoff(S.embed); return; }
+    if (S.saving) { flash('Saving the result …', 60000); await S.saving; }
     // a shared creation holds nothing precious — Back is simply the way
     // home. When the visitor came from within the app, real history.back()
     // is better: the bfcache restores the feed with its scroll intact.
@@ -585,7 +586,7 @@ function boot() {
   // a refresh mid-run would throw away the model (and, before storage
   // landed, the capture) — ask first
   addEventListener('beforeunload', (e) => {
-    if (S.state === 'train' || S.state === 'prep') { e.preventDefault(); e.returnValue = ''; }
+    if (S.state === 'train' || S.state === 'prep' || S.saving) { e.preventDefault(); e.returnValue = ''; }
   });
   window.__splat = S;          // console access
   window.__vp = () => vp;      // console access (camera state)
@@ -729,10 +730,10 @@ async function startCapture(created) {
 
 /** ?scan=<created>: the splat this device has of a scan */
 async function openScanned(created) {
-  const { listRuns, previewId } = await import('./store.js');
-  const run = (await listRuns()).find((r) => r.id === previewId(created));
+  const { listRuns, runsOf } = await import('./store.js');
+  const rec = (await listCaptures()).find((c) => c.created === created), run = rec && runsOf(rec, await listRuns()).best;
   history.replaceState(null, '', location.pathname);
-  if (run) openRun(run); else mountWall();
+  if (run) openKept(run); else mountWall();
 }
 
 /** a live scan's photographs into the solve: rec, or the ones this device stored last */
@@ -863,14 +864,15 @@ async function openCaptureSet(rec = null) {
   set.id = '__last';
   set.kind = 'Saved on this device';
   set.video = rec.kind === 'video';
+  if (rec.scan) set.scan = rec.created;
   set.avatar = S.avatar;
   set.source = rec.source || { picks: files.length };
   if (rec.created) set.title = `${rec.scan ? 'Scan' : set.video ? 'Video' : 'Photos'}, ${new Date(rec.created).toLocaleDateString([], { month: 'long', day: 'numeric' })}`;
   return set;
 }
 
-/** what there is of a scan, or what the server is doing with it (server.js) */
-const scanState = (rec, run) => { const job = jobOf(rec.created); return job ? sayJob(job) : run ? (run.full ? 'full quality' : 'preview') : 'saved'; };
+/** what there is of a scan (store.js runsOf), or what the server is doing with it (server.js) */
+const scanState = (rec, { best, paused }) => { const job = jobOf(rec.created); return job ? sayJob(job) : paused ? `full quality paused at ${Math.round(100 * paused.iter / paused.maxIters)} %` : best ? (best.full ? 'full quality' : 'preview') : 'saved'; };
 
 /** a scan of this phone to the computer that makes it in full quality */
 async function toServer(rec, run) {
@@ -916,7 +918,8 @@ async function connectServer(code) {
 /** an own capture, restored from this device's storage — a tile for the
  *  wall's This device tab. Every set lives on the Scenes wall; PRESETS stay
  *  as data: gates, data deploys and the official samples' sources. */
-function captureTile(rec, run = null, sh = null) {
+function captureTile(rec, kept, sh = null) {
+  const { best: run, full, preview, paused } = kept;
   const b = document.createElement('div');
   b.className = 'galtile';
   b.style.cursor = 'pointer';
@@ -929,12 +932,12 @@ function captureTile(rec, run = null, sh = null) {
   b.innerHTML = `
     <button class="run-menu" title="Options">⋯</button>
     <span class="galname">${run ? esc(run.name) : `${rec.scan ? 'Scan · ' : ''}${rec.files.length} photos`}</span>
-    <span class="galmeta">${run ? `${rec.files.length} photos · ` : ''}${capWhen ? `${capWhen} · ` : ''}<span class="galstate">${scanState(rec, run)}</span></span>`;
+    <span class="galmeta">${run ? `${rec.files.length} photos · ` : ''}${capWhen ? `${capWhen} · ` : ''}<span class="galstate">${scanState(rec, kept)}</span></span>`;
   if (rec.scan) b.dataset.scan = rec.created;
   if (run && run.spaceId) b.dataset.spaceId = run.spaceId;
   const img = Object.assign(new Image(), { src: URL.createObjectURL(rec.files[0].blob), alt: '' });
   b.prepend(img);
-  const remote = rec.scan && !(run && run.full) && { label: 'Full quality on the server', if: () => canSend(rec.created), act: () => toServer(rec, run) };
+  const remote = rec.scan && !full && { label: 'Full quality on the server', if: () => canSend(rec.created), act: () => toServer(rec, run) };
   const train = async () => {
     const set = await openCaptureSet(rec);
     if (!set) return;
@@ -943,8 +946,10 @@ function captureTile(rec, run = null, sh = null) {
     if (!WALL_FIRST) showDetail(set);
   };
   tileMenu(b.querySelector('.run-menu'), [
-    run && { label: 'View', act: () => openRun(run) },
-    { label: run ? 'Train full quality' : 'Train', act: train },
+    run && { label: full && preview ? `View ${run === full ? 'full quality' : 'preview'}` : 'View', act: () => openKept(run) },
+    full && preview && (run === full ? { label: 'View preview', act: () => openKept(preview) } : { label: 'View full quality', act: () => openKept(full) }),
+    paused && { label: 'Go on training', act: () => keepTraining(paused) },
+    { label: full ? 'Train again' : run ? 'Train full quality' : 'Train', act: train },
     remote,
     ...(run ? runShareItems(run, sh) : []),
     { label: 'Share photos', act: () => shareCapture(rec) },
@@ -956,7 +961,7 @@ function captureTile(rec, run = null, sh = null) {
   ]);
   b.addEventListener('click', async () => {
     if (S.picking) { S.pending = await openCaptureSet(rec); paintCard(S.pending); return; }
-    if (run) openRun(run); else train();
+    if (run) openKept(run); else train();
   });
   return b;
 }
@@ -1014,6 +1019,25 @@ const openRun = (r) => restoreSession({
   localRun: r,
 });
 
+/** a finished run: compressed, or the trainer's own state, which the viewer can compress */
+function openKept(r) {
+  if (r.sog) { openRun(r); return; }
+  S._localRun = r;
+  continueLocalRun(true).catch((e) => {
+    console.error(e);
+    flash(`Could not open this run: ${e.message}`, 8000);
+  });
+}
+
+/** a paused run goes on where it stopped */
+function keepTraining(r) {
+  S._localRun = r;
+  continueLocalRun().catch((e) => {
+    console.error(e);
+    flash(`Could not continue this run: ${e.message}`, 8000);
+  });
+}
+
 /** the link a run was shared with; one made without a login has no space of its own */
 const linkTo = (r) => r.link || (r.spaceId && shareLink(r.spaceId));
 
@@ -1065,38 +1089,20 @@ async function localRunTiles(runs, shares = new Map()) {
       ${desc ? `<span class="galdesc">${esc(desc)}</span>` : ''}
       <span class="galmeta">${state}</span>`;
     if (r.thumb) b.prepend(Object.assign(new Image(), { src: URL.createObjectURL(r.thumb), alt: '' }));
-    const viewFromState = (rec) => {
-      S._localRun = rec;
-      continueLocalRun(true).catch((e) => {
-        console.error(e);
-        flash(`Could not open this run: ${e.message}`, 8000);
-      });
-    };
-    const resumeRun = () => {
-      S._localRun = r;
-      continueLocalRun().catch((e) => {
-        console.error(e);
-        flash(`Could not continue this run: ${e.message}`, 8000);
-      });
-    };
     const viewable = !!(r.recon && (r.sog || (r.status === 'finished' && r.state)));
     const sh = r.spaceId ? shares.get(String(r.spaceId)) : null;
     tileMenu(b.querySelector('.run-menu'), [
-      viewable && { label: 'View', act: () => (r.sog ? openRun(r) : viewFromState(r)) },
+      viewable && { label: 'View', act: () => openKept(r) },
       (r.sog || retrainable || (r.state && r.recon)) && { label: 'Train', act: () => { S._localRun = r; trainLocalChoice(); } },
       ...runShareItems(r, sh),
       { label: 'Delete', danger: true, act: async () => { await deleteRun(r.id); b.remove(); } },
     ]);
     b.addEventListener('click', () => {
-      if (r.sog && r.recon) openRun(r);
-      else if (r.status === 'finished' && r.state && r.recon) {
-        // finished but never compressed: the viewer reopens from the raw
-        // state (Compress there turns it into a sog tile)
-        viewFromState(r);
-      } else if (r.state && r.recon && !(S.runId === r.id && S.state === 'train')) {
+      if (viewable) openKept(r);
+      else if (r.state && r.recon && !(S.runId === r.id && S.state === 'train')) {
         // a pause checkpoint: no sog to view yet, but the run continues
         // exactly where it stopped
-        resumeRun();
+        keepTraining(r);
       } else if (retrainable && !(S.runId === r.id && S.state === 'train')) {
         // interrupted before any result — but the photos are reachable, so
         // the tap leads straight back into training
@@ -1887,7 +1893,7 @@ async function startPrep() {
   S.solveStats = { pairsChecked: 0, pairsUsable: 0, solveSec: 0 };
   S.maxIters = PERF.on ? PERF.iters : (S.settings.iters || INITIAL_ITERS);
   S.state = 'prep';
-  runBegins(!S.preset.files ? 'benchmark' : S._capRec && S._capRec.scan ? 'scan' : S.preset.video ? 'video' : 'photos');
+  runBegins(!S.preset.files ? 'benchmark' : S.preset.scan ? 'scan' : S.preset.video ? 'video' : 'photos');
   // ── the avatar route, as decided on the start card ───────────────────────
   // Unticked, this is a plain scene run whatever the set once was: a restored
   // capture's stored mattes leave the frames the session sees.
@@ -2512,7 +2518,7 @@ function startTraining() {
         thumb = await new Promise((res) => cv.toBlob(res, 'image/webp', 0.8));
       }
     } catch { /* the tile just goes textless */ }
-    const { saveRun } = await import('./store.js');
+    const { saveRun, listRuns, previewId, dropFull } = await import('./store.js');
     const pid = String((S.preset && S.preset.id) || '');
     // own scenes are SCENES, not photos — a continued run keeps the name it
     // already carries; the tile's description holds the capture details
@@ -2520,8 +2526,17 @@ function startTraining() {
     if ((pid === '__own' || pid === '__last') && (runName === 'Your photos' || pid === '__last')) {
       runName = 'Local Scene';
     }
+    // a scan's full training belongs to the scan, with the name and the link that has
+    const scan = !S.avatar && S.preset && S.preset.scan;
+    let of = {};
+    if (scan) {
+      await dropFull(scan, S.runId, true);
+      const { name = S.preset.title || S.preset.name, link, spaceId } = (await listRuns()).find((r) => r.id === previewId(scan)) || {};
+      runName = name;
+      of = { scan, full: true, photos: S.preset.photos || S.photos.length, link, spaceId };
+    }
     await saveRun({
-      id: S.runId, name: runName,
+      ...of, id: S.runId, name: runName,
       status: 'training', createdAt: Date.now(), updatedAt: Date.now(),
       iter: 0, maxIters: S.maxIters, splats: S.splats || 0, psnr: null,
       frames: (S.photos || []).length, thumb,
@@ -2588,14 +2603,15 @@ async function checkpointRun(reason) {
     if (S.gen !== gen) return;
     const recon = buildReconJson(S);
     const { patchRun } = await import('./store.js');
-    await patchRun(S.runId, {
+    const kept = await patchRun(S.runId, {
       iter: it, splats: S.splats || S.session.trainer.n,
       psnr: S.psnrHold ?? S.psnrTrain ?? null,
       cap: S.session.trainer.cap || 0,   // growth headroom carries over
       state, recon, ckptAt: Date.now(),
     });
     S._ckptIter = it;
-    if (reason === 'pause') flash('Progress saved on this device — safe to close, continue anytime from Yours.', 6000);
+    if (reason === 'pause' && kept) flash('Progress saved on this device — safe to close, continue anytime from This device.', 6000);
+    return kept;
   } catch (e) {
     console.warn('checkpoint failed', e);   // best-effort: never disturb a run
   } finally { S._ckptBusy = false; }
@@ -2691,7 +2707,7 @@ function onTrainEvent(e) {
     S.growthStopped = true;
     S.chartEvents.push({ iter: e.iter, kind: 'stop', label: 'Growth stops' });
   }
-  if (e.kind === 'train-complete') finish();
+  if (e.kind === 'train-complete') S.saving = finish().catch(console.error).finally(() => { S.saving = null; });   // leaving waits for it
   if (e.kind === 'device-lost') { log('error', { message: `The graphics device was lost (${S.state})` }); deviceLostRecovery(); }
 }
 
@@ -2706,7 +2722,7 @@ async function deviceLostRecovery() {
     flash(S.plyBlob || S.sogBlob
       ? 'The browser reclaimed the graphics device — the finished model is safe, export still works.'
       : S.runId
-        ? 'The browser reclaimed the graphics device — the result is saved on this device under Yours.'
+        ? 'The browser reclaimed the graphics device — the result is saved on this device.'
         : 'The browser reclaimed the graphics device.', 9000);
     return;
   }
@@ -2977,19 +2993,25 @@ async function finish() {
   // ONE compression job (getSogBlob), scoring runs when Details opens.
   const gen = S.gen;
   while (S._ckptBusy) await new Promise((r) => setTimeout(r, 200));   // a 'hidden' write in flight
-  try { await checkpointRun('finish'); } catch { /* best-effort */ }
+  const kept = await checkpointRun('finish');
   if (S.runId && S.gen === gen) {
     try {
       const thumb = await renderShareThumb();
       if (S.gen !== gen) return;
-      const { patchRun } = await import('./store.js');
+      const { patchRun, dropFull } = await import('./store.js');
       await patchRun(S.runId, {
         status: 'finished', iter: S.iter, splats: S.splats,
         // app runs train every photo (holdout -1): train PSNR is the number
         psnr: S.psnrHold ?? S.psnrTrain ?? null, minutes: S.minutes,
         ...(thumb ? { thumb } : {}),
       });
-      flash('Result saved on this device — it stays under Yours', 5000);
+      if (kept === false) flash('This device could not keep the result: too little space. Download or share it before you leave.', 15000);
+      else {
+        const scan = !S.avatar && S.preset && S.preset.scan;
+        if (scan) await dropFull(scan, S.runId);
+        flash(scan ? 'Full quality is saved with your scan, on this device' : 'Result saved on this device', 5000);
+        if (scan && S.splats < 5e5) await getSogBlob();   // a second or two: from the list it opens and is shared like the preview
+      }
     } catch (e) { console.warn('local save failed', e); }
   }
   if (PERF.on) perfCard();
@@ -3624,7 +3646,7 @@ function trainLocalChoice() {
     }
   };
   // nothing to continue (no checkpoint, no result, or only a scan's preview): straight to the fresh solve
-  if (!(r && !r.scan && (r.sog || (r.state && r.recon)))) { trainNew().catch((e) => { console.error(e); }); return; }
+  if (!(r && (!r.scan || r.full && r.ownSrc) && (r.sog || (r.state && r.recon)))) { trainNew().catch((e) => { console.error(e); }); return; }
   const card = document.createElement('div');
   card.className = 'upcard';
   card.id = 'ltchoice';
@@ -3671,7 +3693,7 @@ async function continueLocalRun(viewOnly = false) {
     // reorder against recon.cams imgIdx, and a newer capture must not sneak in:
     // every scan calls its photographs the same
     const names = (recon.frames || []).map((fr) => fr.name);
-    const rec = (await listCaptures()).find((r) => r.created <= lr.createdAt && names.every((n) => r.files.some((e) => e.name === n)));
+    const rec = (await listCaptures()).find((r) => (lr.scan ? r.created === lr.scan : r.created <= lr.createdAt) && names.every((n) => r.files.some((e) => e.name === n)));
     if (!rec || !names.length) { flash('The photos of this run are no longer stored on this device — Train new instead.', 7000); return; }
     const byName = new Map(rec.files.map((e) => [e.name, e]));
     files = names.map((n) => new File([byName.get(n).blob], n, { type: byName.get(n).blob.type || 'image/jpeg' }));
@@ -3749,7 +3771,7 @@ async function continueLocalRun(viewOnly = false) {
   // back to the capture store), URL-backed runs keep their preset/urls so a
   // pause during THIS run checkpoints a resumable source list again
   S.preset = lr.ownSrc
-    ? { id: '__own', name: `${lr.name || 'Your photos'}` }
+    ? { id: '__own', name: `${lr.name || 'Your photos'}`, scan: lr.scan, photos: lr.photos }
     : { id: (recon.source && recon.source.preset) || '__url', name: `${lr.name || 'Your photos'}` };
   S.loadedFiles = files.map((f, i) => Object.assign(f, { url: srcUrls[i] || undefined }));
   S.photos = files.map((f, i) => ({ url: URL.createObjectURL(f), name: f.name, i }));
@@ -4883,7 +4905,7 @@ async function mountWall() {
   try {
     const { fetchGallery, fetchMine } = await import('./share.js');
     const { whoAmI } = await import('./arrival.js');
-    const { listRuns, previewId } = await import('./store.js');
+    const { listRuns, runsOf } = await import('./store.js');
     const [{ items }, captures, runs, myShares, me] = await Promise.all([
       fetchGallery({ count: 48 }).catch(() => ({})),   // the API's page cap; the wall shows every listed scene. Without it, what is on this device
       listCaptures(),
@@ -4901,8 +4923,8 @@ async function mountWall() {
     const own = [];
     if (captures.some((rec) => rec.scan)) lookForServer();
     for (const rec of captures) {
-      const run = rec.scan ? runs.find((r) => r.id === previewId(rec.created)) : null;
-      own.push(captureTile(rec, run, run && shareById.get(String(run.spaceId))));
+      const kept = runsOf(rec, runs);
+      own.push(captureTile(rec, kept, kept.best && shareById.get(String(kept.best.spaceId))));
     }
     for (const t of runTiles) own.push(t);
     // the presets are benchmarks even for the account that owns them

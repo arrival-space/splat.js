@@ -49,3 +49,38 @@ test('a scan is shown with its preview, which goes when the scan goes', async ({
   await expect(names).toHaveCount(12);
   expect(await page.evaluate(async () => (await (await import('/app/js/store.js')).listRuns()).filter((r) => r.scan).length)).toBe(0);
 });
+
+test('a scan keeps its preview and its full training, and shows the full one', async ({ page }) => {
+  await page.route(/api-live\.arrival\.space/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'success', data: { items: [] } }) }));
+  await page.goto('/app/index.html');
+  const store = (what, arg) => page.evaluate(async ([what, arg]) => {
+    const { saveCapture, saveRun, dropFull, listRuns, previewId } = await import('/app/js/store.js');
+    const blob = new Blob(['x']), run = (r) => saveRun({ scan: 1000, name: 'Kitchen', createdAt: 1000, splats: 5, ownSrc: true, recon: {}, ...r });
+    const files = (n) => Array.from({ length: n }, (_, i) => ({ name: `scan_${i}.jpg`, blob }));
+    if (what === 'photos') await saveCapture({ scan: true, created: 1000, files: files(arg) });
+    if (what === 'preview') await run({ id: previewId(1000), status: 'finished', sog: blob });
+    if (what === 'full') await run({ status: 'finished', full: true, photos: 20, state: blob, ...arg });
+    if (what === 'drop') await dropFull(1000, arg);
+    return (await listRuns()).map((r) => r.id).sort();
+  }, [what, arg]);
+  const state = page.locator('[data-scan="1000"] .galstate'), menu = async () => {
+    await page.reload();
+    await page.locator('[data-scan="1000"] .run-menu').click();
+    return page.locator('.tilemenu button').allTextContents();
+  };
+  await store('photos', 20);
+  await store('preview');
+  expect(await menu()).toEqual(expect.arrayContaining(['View', 'Train full quality', 'Share']));
+
+  await store('full', { id: 'run_1' });
+  expect((await menu()).slice(0, 3)).toEqual(['View full quality', 'View preview', 'Train again']);
+  await expect(state).toHaveText('full quality');
+  await store('full', { id: 'run_2', status: 'training', iter: 300, maxIters: 1000, createdAt: 2000 });
+  expect(await menu()).toContain('Go on training');
+  await expect(state).toHaveText('full quality paused at 30 %');
+  expect(await store('drop', 'run_1')).toEqual(['run_1', 'scan_1000']);
+
+  // photographs came in since: the new preview shows more than the full training does
+  await store('photos', 25);
+  expect((await menu()).slice(0, 2)).toEqual(['View preview', 'View full quality']);
+});
