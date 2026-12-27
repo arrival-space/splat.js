@@ -3,8 +3,8 @@
 //   track   every camera frame: the pose (src/live/tracker.js), and whether to
 //           take a photograph (src/live/shutter.js)
 //   adjust  the bundle adjustments the tracker asks for, so it never waits
-//   dense   a keyframe's points for the screen (src/live/dense.js), and which of
-//           them the photographs cover (src/live/coverage.js)
+//   dense   a keyframe's points for the screen (src/live/dense.js), and how
+//           much of it the photographs cover (src/live/coverage.js)
 //   photo   a photograph's JPEG, and what the preview's solve needs of it (seen.js)
 //
 // The page feeds `track` and draws what comes back; track talks to the other
@@ -96,7 +96,7 @@ const roles = {
     const tell = (here) => {
       const t0 = performance.now(), { share, parts } = cover.state();
       const now = here ? cover.from(centre(here)) : parts;
-      postMessage({ type: 'cover', segment, share, parts: now, left: here ? cover.left(here, now) : 0, deep, ms: performance.now() - t0 });
+      postMessage({ type: 'cover', segment, share, left: here ? cover.left(here, now) : 0, deep, ms: performance.now() - t0 });
     };
     const soon = (pose, { near, far }) => {   // a few times a second, whatever comes in
       here = pose;

@@ -1,7 +1,6 @@
 // live.js — the live scan screen (live.html; docs/plan-live-capture-2026-12-03.md,
 // phase 2, first step): the place builds up as points and splats (live_splats.js), seen from the phone,
-// while the camera walks. It takes its own photographs; what they do not show from
-// here yet is orange, and after Done what they lack from anywhere on the walk. Then the
+// while the camera walks. It takes its own photographs. After Done the
 // photographs are kept on the device (store.js), a first splat is made from the scan itself
 // (preview.js) and flown through along the walk, and the app makes the real one when asked to.
 //
@@ -259,7 +258,7 @@ const on = {
     const p = photos.find((q) => q.id === m.id);
     if (p) { p.seen = m.seen; if (splats && !p.soft && !done) splats.photo(p); }
   },
-  cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; left = m.left; guide.depth(m.deep); cloud.cover(m.parts); look(); } },
+  cover(m) { ms.cover.push(m.ms); if (m.segment === segment) { share = m.share; left = m.left; guide.depth(m.deep); look(); } },
   settled(m) { rested = true; settled(m); },
   points(m) { ms.dense.push(m.ms); if (m.segment === segment) { cloud.add(m, performance.now()); if (splats && !done) splats.points(m, cloud.poses); } },
   adjust(m) { (m.focal ? ms.focal : ms.adjust).push(m.ms); },
@@ -279,7 +278,7 @@ function look() {
   $('making').hidden = !making;
   $('making').classList.toggle('up', !!preview);   // there is something to see: out of its way
   $('begin').hidden = begun;
-  $('stop').disabled = photos.length < ENOUGH || !cloud || !cloud.count;
+  $('stop').disabled = !enough();
   $('lens').hidden = begun || !wider;
   $('lens').textContent = wide ? 'Normal lens' : 'Wide lens';
   $('camera').hidden = $('stop').hidden = !begun || done;
@@ -293,7 +292,9 @@ function look() {
   $('share').classList.toggle('btn-accent', first === 'share');
   $('topc').hidden = !done || !saved() || first !== 'topc';
   $('splat').hidden = !done || making || !saved() || first !== 'splat';
-  $('after').hidden = !EMBED || $('splat').hidden;
+  $('after').hidden = EMBED ? $('splat').hidden : $('more').hidden;
+  $('after').textContent = EMBED ? 'A few minutes, then it is in your Space.' : 'You can scan more until you leave.';
+  if ($('ask').open) ask();
   $('full').hidden = !saved() || APP || first === 'splat';
   $('server').hidden = !saved() || APP || EMBED || full || !!sending || !canSend(created);
   $('server-queue').textContent = queue() ? `. Scans before yours: ${queue()}` : '';
@@ -302,7 +303,7 @@ function look() {
   $('camera').textContent = cameraOn ? 'Splats' : 'Camera';
   $('camera').classList.toggle('points', cameraOn);
   $('last').hidden = $('again').hidden = done || state !== 'lost';
-  $('say').textContent = done ? (making ? '' : preview ? name() : 'Orange: not photographed from everywhere you walked')
+  $('say').textContent = done ? (making ? '' : name())
     : begun && !turned && state === 'tracking' ? guide.say(performance.now(), { photos, enough: ENOUGH, left: cameraOn ? 0 : left, poses: cloud.poses })
     : SAY[!begun ? 'ready' : turned ? 'turned' : going ? 'going' : state === 'lost' ? 'lost' : everTracked ? 'again' : 'start'];
 }
@@ -312,6 +313,8 @@ function sayPhotos() {
   const there = full ? 'full quality is here' : sending ? `sending ${sending}` : job && job.state !== 'failed' && sayJob(job);
   $('photos').textContent = `${photos.length} photos${there ? ` · ${there}` : saved() ? ' · saved' : ''}`;
 }
+
+const enough = () => photos.length >= ENOUGH && !!cloud && cloud.count > 0;
 
 /** all the photographs are in the store */
 const saved = () => !!kept && kept.length >= photos.filter((p) => p.blob).length;
@@ -355,7 +358,7 @@ function paint(now) {
   } else {
     const grown = splats && !done && !cameraOn && p && splats.frame(p, frame);
     $('grown').hidden = !grown;
-    cloud.draw(p, frame, now, grown);
+    cloud.draw(grown ? null : p, frame, now);   // points until there are splats
   }
   painted = now;
 }
@@ -608,7 +611,9 @@ async function toComputer(kept, go, err) {
   err.textContent = '';
   try {
     for (const [i, { blob, ...about }] of kept.entries()) {
-      go.textContent = `Sending ${i + 1} of ${kept.length}`;
+      sending = `${i + 1} of ${kept.length}`;
+      go.textContent = `Sending ${sending}`;
+      look();
       await computer({ scan, i, of: kept.length, ...about }, blob);
     }
     go.textContent = 'The computer has it';
@@ -618,7 +623,7 @@ async function toComputer(kept, go, err) {
     go.textContent = label;
     go.disabled = false;
     return false;
-  }
+  } finally { sending = ''; }
 }
 
 // ---- full quality on the server (server.js) ----
@@ -626,6 +631,8 @@ async function toComputer(kept, go, err) {
 async function toServer() {
   const scan = created;
   $('err2').textContent = '';
+  sending = `1 of ${kept.length}`;
+  look();
   try {
     await sendScan({ created: scan, files: kept, name: name() }, (i, of) => { sending = `${i + 1} of ${of}`; look(); });
   } catch (e) {
@@ -863,23 +870,43 @@ $('copy').addEventListener('click', async () => {
   const text = `${numbers()}\n${size} ${navigator.userAgent} ${$('ver').textContent}`;
   try { await navigator.clipboard.writeText(text); $('say').textContent = 'Copied'; } catch { $('say').textContent = 'Copying is blocked here — take a screenshot'; }
 });
+/** What would be lost if the page were left now, and what to do instead; nothing when all of it is saved */
+function atRisk() {
+  if (sending) return { title: 'Still sending the photos', text: `Photo ${sending}. Stay until they are all there.`, stay: 'Wait', go: 'Leave' };
+  if (making) return { title: 'The preview is not finished', text: preview ? 'If you leave now, it is kept as it is.' : 'If you leave now, only the photos are kept.', stay: 'Wait', go: 'Leave' };
+  if (!photos.length || saved()) return null;
+  if (done) return { title: 'Throw this scan away?', text: 'This browser does not keep the photos.', stay: 'Stay', go: 'Throw away' };
+  const n = photos.length - (kept ? kept.length : 0), some = n === 1 ? '1 photo' : `${n} photos`;
+  if (kept) return { title: 'Keep the new photos?', text: `${some} since the preview. The other ${kept.length} are saved.`, make: true, stay: 'Keep scanning', go: 'Throw the new ones away' };
+  return enough() ? { title: 'Keep this scan?', text: `${some}, not saved yet.`, make: true, stay: 'Keep scanning', go: 'Throw away' }
+    : { title: 'Throw this scan away?', text: `${some} so far, a preview needs ${ENOUGH}.`, stay: 'Keep scanning', go: 'Throw away' };
+}
+
+/** the question before the page is left, for as long as something would be lost */
+function ask() {
+  const risk = atRisk();
+  if (!risk) { $('ask').close(); return; }
+  $('ask-title').textContent = risk.title;
+  $('lost').textContent = risk.text;
+  $('ask-make').hidden = !risk.make;
+  $('stay').textContent = risk.stay;
+  $('go-away').textContent = risk.go;
+  $('go-away').classList.toggle('bin', risk.go !== 'Leave');
+  if (!$('ask').open) $('ask').showModal();
+}
+
 async function leave() {
-  $('go-away').disabled = true;
-  $('go-away').textContent = 'Saving …';
+  $('ask').close();
+  $('leave').disabled = true;   // it blinks while something is still being saved
+  while (done && making && !saved()) await new Promise((r) => setTimeout(r, 100));   // the photographs are on their way into the store
   await keepPreview();   // if it is not finished yet
   if (EMBED) { leaveHandoff(await readHandoff()); return; }
-  if (kept) sessionStorage.setItem('splatjs.wall', JSON.stringify({ tab: 'device', y: 0 }));   // where the start page has the scan (app.js)
+  if (kept) sessionStorage.setItem('splatjs.wall', JSON.stringify({ tab: 'device' }));   // where the start page has the scan (app.js)
   location.href = 'index.html';
 }
-$('leave').addEventListener('click', () => {
-  if (!photos.length) { leave(); return; }
-  const all = saved();
-  $('ask-title').textContent = all ? 'Leave the preview?' : 'Leave the scan?';
-  $('lost').textContent = !kept ? 'The scan and its photos are lost.' : all ? `Your scan is saved: ${kept.length} photos${preview ? ' and this preview' : ''}, on the start page under This device. You can open it there again, but not scan more.`
-    : `The ${photos.length - kept.length} photos since the preview are lost. The other ${kept.length} stay saved on this device.`;
-  $('ask').hidden = false;
-});
-$('stay').addEventListener('click', () => { $('ask').hidden = true; });
+$('leave').addEventListener('click', () => (atRisk() ? ask() : leave()));
+$('ask').addEventListener('click', (e) => { if (e.target === $('ask')) $('ask').close(); });   // beside it
+$('ask-make').addEventListener('click', finish);
 $('go-away').addEventListener('click', leave);
 $('topc').addEventListener('click', sendKept);
 Promise.resolve(navigator.gpu?.requestAdapter()).catch(() => null).then((gpu) => { if (!gpu) $('err').textContent = 'This browser can take the photos, but not make the splat: it has no WebGPU. On an iPhone that needs iOS 26, on Android Chrome.'; });

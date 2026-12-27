@@ -4832,7 +4832,7 @@ function creationTile(it, mine, { shared = false, preset = false, state = null, 
   return wrap;
 }
 
-const WALL_KEY = 'splatjs.wall';   // { tab, y }: where the visitor was on the wall
+const WALL_KEY = 'splatjs.wall';   // { tab, y }: where the visitor was on the wall · without y: at the tabs, from a scan (live.js)
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';   // the wall restores its own position
 function wallState() { try { return JSON.parse(sessionStorage.getItem(WALL_KEY) || 'null'); } catch { return null; } }
 // the home scrolls inside the fixed start card on wide screens and with the
@@ -4853,7 +4853,7 @@ window.addEventListener('pageshow', (e) => {
   mountWall().catch(() => {});
 });
 /** Show one wall tab. scrollToTabs: bring the tab row to the top (a switch
- *  starts the new list from its top); restoreY: land where the visitor was. */
+ *  starts the new list from its top); restoreY: land where the visitor was, or at the tabs ('tabs'). */
 function selectWallTab(name, { scrollToTabs = false, restoreY = null } = {}) {
   const host = $('gallery');
   host.querySelectorAll('[role="tab"]').forEach((b) => { const on = b.dataset.tab === name; b.setAttribute('aria-selected', on ? 'true' : 'false'); b.classList.toggle('on', on); });
@@ -4866,7 +4866,9 @@ function selectWallTab(name, { scrollToTabs = false, restoreY = null } = {}) {
     // later: keep re-asserting until the position has held for a moment)
     let held = 0;
     const tryScroll = (n) => {
-      if (Math.abs(wallY() - restoreY) > 2) { wallScrollTo(restoreY); held = 0; } else held++;
+      const was = wallY();
+      if (restoreY === 'tabs') $('walltabs').scrollIntoView({ block: 'start' }); else wallScrollTo(restoreY);
+      if (Math.abs(wallY() - was) > 2) held = 0; else held++;
       if (held < 3 && n < 25) setTimeout(() => tryScroll(n + 1), 100);
     };
     tryScroll(0);
@@ -4883,7 +4885,7 @@ async function mountWall() {
     const { whoAmI } = await import('./arrival.js');
     const { listRuns, previewId } = await import('./store.js');
     const [{ items }, captures, runs, myShares, me] = await Promise.all([
-      fetchGallery({ count: 48 }),   // the API's page cap; the wall shows every listed scene
+      fetchGallery({ count: 48 }).catch(() => ({})),   // the API's page cap; the wall shows every listed scene. Without it, what is on this device
       listCaptures(),
       listRuns(),
       hasToken() ? fetchMine().catch(() => []) : Promise.resolve([]),
@@ -4945,7 +4947,7 @@ async function mountWall() {
     // first visit: own content leads when there is any (a run just finished
     // wants its tile), otherwise the benchmarks; a saved position wins
     const initial = saved && host.querySelector(`[data-tab="${saved.tab}"]`) ? saved.tab : (own.length ? 'device' : 'bench');
-    selectWallTab(initial, { restoreY: saved ? saved.y : null });
+    selectWallTab(initial, { restoreY: saved ? saved.y ?? 'tabs' : null });
     host.hidden = false;
   } catch (e) { /* the wall is decoration — never block the app on it */ }
 }

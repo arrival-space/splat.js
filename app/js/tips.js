@@ -10,7 +10,7 @@ const TIPS = {
   blurry: 'Slower, the photos get blurry',
   turning: 'Do not just turn: take steps sideways',
   more: 'Scan more: walk slowly sideways',
-  orange: 'Keep the orange in view until it is gone',
+  missing: 'Slowly, photos are missing here',
   around: 'Walk on, show it from more sides',
   heights: 'Hold the phone higher, then lower',
   closer: 'Go closer to what matters',
@@ -72,7 +72,7 @@ export class Guide {
 
   next({ photos, enough, left, poses }) {
     if (photos.length < enough || !this.deep) return 'more';
-    if (left > 0.3) return 'orange';
+    if (left > 0.3) return 'missing';
     const { span, round, rise, away, home } = this.walk(poses), { did, deep } = this;
     did.around = did.around || span > 1.5 * deep || round > 100;
     did.heights = did.heights || rise > 0.3 * deep;

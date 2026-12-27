@@ -36,7 +36,7 @@ must(!has(w, 'not just turn') && !w.some(([s, t]) => s > 9 && t.includes('more s
 w = walk(20, (s) => ({ C: [0.4 * s, 0, 0], soft: s > 8 && s < 9 }));
 must(has(w, 'Slower') && !w[w.length - 1][1].startsWith('Slower'), 'blurry photos, and gone when they are sharp again', w);
 w = walk(20, (s) => ({ C: [0.4 * s, 0, 0], left: s > 8 && s < 12 ? 0.6 : 0 }));
-must(has(w, 'orange'), 'much in view without a photograph', w);
+must(has(w, 'photos are missing'), 'much in view without a photograph', w);
 
 // out and back, up and down, near and far: nothing left to ask for
 w = walk(40, (s) => { const u = s < 20 ? s : 40 - s; return { C: [0.3 * u, s > 8 && s < 12 ? -1 : 0, 0], deep: s > 14 && s < 17 ? 0.7 : 2 }; });

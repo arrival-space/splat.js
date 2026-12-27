@@ -77,7 +77,14 @@
   dialog h1 { font-size: 18px; margin: 0; }
   dialog button { display: grid; grid-template-columns: auto 1fr; column-gap: 14px; align-items: center; width: 100%; margin-top: 12px; padding: 13px 14px; font: inherit; font-size: 13px; line-height: 1.4; text-align: left; color: #c4cfcd; background: rgba(255, 255, 255, .06); border: 0; border-radius: 16px; }
   dialog button::before { content: ""; grid-row: span 2; width: 26px; height: 26px; background: var(--accent); -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
-  dialog b { font-size: 16px; font-weight: 600; color: var(--paper); }
+  dialog b, #ask button { font-size: 16px; font-weight: 600; color: var(--paper); }
+  dialog p { margin: 6px 0 16px; color: var(--dim); }
+  #ask button::before { grid-row: auto; }
+  #ask-make { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8zM18.5 15.5v5M16 18h5'/></svg>"); }
+  #stay { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M5 12.5l4.5 4.5L19 7.5'/></svg>"); }
+  #go-away { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M14 4h5v16h-5M4 12h10M8 8l-4 4 4 4'/></svg>"); }
+  #go-away.bin { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5'/></svg>"); }
+  #leave:disabled { animation: alive .5s ease-in-out infinite alternate; }
   #begin::before, #go::before, #camera::before, #lens::before, #fly::before, #more::before, #again::before, #stop::before, #splat::before, #topc::before, #share::before, #improve::before, #copy::before, #sh-go::before, #sh-send::before, #sh-copy::before, #sh-qr::before, #sh-keep::before, #sh-photos::before, #last-scan::before { content: ""; }
   #begin { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='9'/><circle cx='12' cy='12' r='4.5' fill='%23000'/></svg>"); }
   #go, #camera { --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M4 8.5h3l1.6-2.5h6.8L17 8.5h3a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5a1 1 0 0 1 1-1z'/><circle cx='12' cy='13.3' r='3.4'/></svg>"); }
@@ -121,7 +128,7 @@
   <button class="btn" id="share" hidden>Share</button>
   <button class="btn btn-accent" id="splat" hidden>Train full quality</button>
   <button class="btn btn-accent" id="topc" hidden></button>
-  <div id="after" hidden>A few minutes, then it is in your Space.</div>
+  <div id="after" hidden></div>
 </div>
 <dialog id="better" aria-labelledby="better-title">
   <form method="dialog">
@@ -135,7 +142,7 @@
     <h1>Scan a place</h1>
     <ol>
       <li>Walk <b>sideways, slowly</b>. Turning on the spot shows it nothing new.</li>
-      <li>Orange has no photo yet: <b>keep it in view</b> until it turns.</li>
+      <li>Dark has no photo yet: <b>keep it in view</b> until it fills in.</li>
       <li>Press <b>Done</b>, and fly through your scan.</li>
     </ol>
     <p>It asks for the camera, and for the motion sensors to know which way is up. <span id="where">The photos stay on this phone.</span></p>
@@ -169,14 +176,15 @@
     <button class="btn" id="sh-photos"></button>
   </div>
 </div>
-<div class="card" id="ask" role="alertdialog" aria-labelledby="ask-title" aria-describedby="lost" hidden>
-  <div>
-    <h1 id="ask-title">Leave the scan?</h1>
+<dialog id="ask" role="alertdialog" aria-labelledby="ask-title" aria-describedby="lost">
+  <form method="dialog">
+    <h1 id="ask-title"></h1>
     <p id="lost"></p>
-    <button class="btn btn-accent" id="stay">Stay</button>
-    <button class="btn" id="go-away">Leave</button>
-  </div>
-</div>
+    <button id="ask-make">Make the preview</button>
+    <button id="stay"></button>
+    <button id="go-away"></button>
+  </form>
+</dialog>
 <script type="module" src="js/live.js"></script>
 </body>
 </html>
