@@ -871,6 +871,13 @@ async function openCaptureSet(rec = null) {
   return set;
 }
 
+/** the photos on this device a run was made of: its scan's, or the picked ones if they were there when it
+ *  started. By the names of its frames too: every scan calls its photographs the same. */
+async function captureOf(r) {
+  const scan = r.scan || r.capture, names = ((r.recon && r.recon.frames) || []).map((f) => f.name);
+  return (await listCaptures()).find((c) => (scan ? c.created === scan : !c.scan && c.created <= r.createdAt) && names.every((n) => c.files.some((e) => e.name === n)));
+}
+
 /** what there is of a scan (store.js runsOf), or what the server is doing with it (server.js) */
 const scanState = (rec, { best, paused }) => { const job = jobOf(rec.created); return job ? sayJob(job) : paused ? `full quality paused at ${Math.round(100 * paused.iter / paused.maxIters)} %` : best ? (best.full ? 'full quality' : 'preview') : 'saved'; };
 
@@ -2545,6 +2552,7 @@ function startTraining() {
       frames: (S.photos || []).length, thumb,
       // own-photo runs can train again from the device's capture store
       ownSrc: pid === '__own' || pid === '__last',
+      capture: S.preset && S.preset.scan,
       sourceSpace: S.sourceSpace,
     });
   })().catch(() => {});
@@ -3622,7 +3630,7 @@ function trainLocalChoice() {
   const trainNew = async () => {
     const src = r && r.recon && r.recon.source;
     if (r && r.ownSrc) {
-      const set = await openCaptureSet(r.scan ? (await listCaptures()).find((c) => c.created === r.scan) : null);
+      const rec = await captureOf(r), set = rec && await openCaptureSet(rec);
       if (!set) { flash('The photos are no longer stored on this device.', 6000); return; }
       stopTour();
       S.restored = null;
@@ -3694,11 +3702,10 @@ async function continueLocalRun(viewOnly = false) {
     }));
   } else {
     // photos matched BY NAME to the run's own frame order — re-sorting could
-    // reorder against recon.cams imgIdx, and a newer capture must not sneak in:
-    // every scan calls its photographs the same
+    // reorder against recon.cams imgIdx
     const names = (recon.frames || []).map((fr) => fr.name);
-    const rec = (await listCaptures()).find((r) => (lr.scan ? r.created === lr.scan : r.created <= lr.createdAt) && names.every((n) => r.files.some((e) => e.name === n)));
-    if (!rec || !names.length) { flash('The photos of this run are no longer stored on this device — Train new instead.', 7000); return; }
+    const rec = await captureOf(lr);
+    if (!rec || !names.length) { flash('The photos of this run are no longer stored on this device.', 7000); return; }
     const byName = new Map(rec.files.map((e) => [e.name, e]));
     files = names.map((n) => new File([byName.get(n).blob], n, { type: byName.get(n).blob.type || 'image/jpeg' }));
   }

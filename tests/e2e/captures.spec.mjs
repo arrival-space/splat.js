@@ -84,3 +84,32 @@ test('a scan keeps its preview and its full training, and shows the full one', a
   await store('photos', 25);
   expect((await menu()).slice(0, 2)).toEqual(['View preview', 'View full quality']);
 });
+
+test('Train new takes the photos the run was made of, not the newest ones', async ({ page }) => {
+  await page.route(/api-live\.arrival\.space/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'success', data: { items: [] } }) }));
+  await page.goto('/app/index.html');
+  await page.evaluate(async () => {
+    const { saveCapture, saveRun } = await import('/app/js/store.js');
+    const png = await (await fetch('/data/synthetic/synthetic_00.png')).blob();
+    const files = (name, n) => Array.from({ length: n }, (_, i) => ({ name: `${name}_${i}.png`, blob: png }));
+    const run = (r) => saveRun({ status: 'training', splats: 5, iter: 300, maxIters: 1000, ownSrc: true, ...r });
+    await saveCapture({ created: 1000, files: files('IMG', 4) });
+    await saveCapture({ scan: true, created: 2000, files: files('scan', 20) });
+    await saveCapture({ scan: true, created: 3000, files: files('scan', 30) });
+    await run({ id: 'photos', name: 'Of the photos', createdAt: 4000 });
+    await run({ id: 'gone', name: 'Of photos picked before', createdAt: 500 });
+    await run({ id: 'figure', name: 'Avatar of the first scan', capture: 2000, createdAt: 5000 });
+  });
+  await page.reload();
+  const trainNew = async (name) => {
+    await page.locator('[data-pane="device"] .galtile', { hasText: name }).locator('.run-menu').click();
+    await page.locator('.tilemenu button', { hasText: /^Train$/ }).click();
+    await page.waitForFunction(() => (window.__splat.preset && window.__splat.preset.files) || document.body.textContent.includes('no longer stored'));
+    const n = await page.evaluate(() => (window.__splat.preset && window.__splat.preset.files || []).length);
+    await page.goto('/app/index.html');
+    return n;
+  };
+  expect.soft(await trainNew('Of the photos')).toBe(4);
+  expect.soft(await trainNew('Of photos picked before')).toBe(0);
+  expect.soft(await trainNew('Avatar of the first scan')).toBe(20);
+});
