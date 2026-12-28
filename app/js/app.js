@@ -3016,7 +3016,7 @@ async function finish() {
         psnr: S.psnrHold ?? S.psnrTrain ?? null, minutes: S.minutes,
         ...(thumb ? { thumb } : {}),
       });
-      if (kept === false) flash('This device could not keep the result: too little space. Download or share it before you leave.', 15000);
+      if (!kept) flash(`This device could not keep the result${kept === false ? ': too little space' : ''}. Download or share it before you leave.`, 15000);
       else {
         const scan = !S.avatar && S.preset && S.preset.scan;
         if (scan) await dropFull(scan, S.runId);

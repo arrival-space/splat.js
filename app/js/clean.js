@@ -72,8 +72,9 @@ export function cleanUp({ sog, marks: before, vp, stage, canvas, radius, onView 
       step = steps.length - 1;
       show();
     };
-    const each = (f) => { for (let i = 0; i < n; i++) marks[i] = f(marks[i]); done(); };
-    const go = (d) => { step = Math.max(0, Math.min(steps.length - 1, step + d)); marks.set(steps[step]); show(); };
+    // both may delete or bring back, which changes what is in front: look() again at the next stroke
+    const each = (f) => { for (let i = 0; i < n; i++) marks[i] = f(marks[i]); seenFrom = ''; done(); };
+    const go = (d) => { step = Math.max(0, Math.min(steps.length - 1, step + d)); marks.set(steps[step]); seenFrom = ''; show(); };
 
     // ── the panel ─────────────────────────────────────────────────────────────
     const ui = document.createElement('section');

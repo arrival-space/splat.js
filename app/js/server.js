@@ -115,7 +115,8 @@ function listen(fresh) {
         if (!part) got.length = 0;
         got[part] = blob;
         if (part < of - 1) return;
-        await keep(scan, run, got.splice(0));
+        await keep(scan, run, got);   // when it throws, the last part comes again: the others are still needed
+        got.length = 0;
         setJob(scan, null);
         log('server_done', { run: scan, splats: run.splats, minutes: run.minutes });
       } else {

@@ -33,6 +33,16 @@ test('a trained splat is cleaned up, saved, and restored another time', async ({
   await page.locator('.cl-through').click();
   const picked = await box();
   expect(front).toBeLessThan(picked);
+  // what was behind is in front once that is deleted, from the same view too
+  await page.locator('.cl-none').click();
+  await page.locator('.cl-through').click();
+  await box();
+  await page.locator('.cl-del').click();
+  const next = await box();
+  expect(next).toBeGreaterThan(0);
+  await page.locator('.cl-all').click();
+  await page.locator('.cl-through').click();
+  expect(await box()).toBe(picked);
   expect(picked).toBeGreaterThan(100);
   await page.locator('.cl-del').click();
   await page.locator('.cl-undo').click();

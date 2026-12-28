@@ -113,3 +113,25 @@ test('Train new takes the photos the run was made of, not the newest ones', asyn
   expect.soft(await trainNew('Of photos picked before')).toBe(0);
   expect.soft(await trainNew('Avatar of the first scan')).toBe(20);
 });
+
+test('a full training that could not be kept leaves the one before', async ({ page }) => {
+  await page.route(/api-live\.arrival\.space/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'success', data: { items: [] } }) }));
+  await page.goto('/app/?iters=600');
+  await page.evaluate(async () => {
+    const { saveCapture, saveRun } = await import('/app/js/store.js');
+    const files = await Promise.all(Array.from({ length: 12 }, async (_, i) => ({ name: `scan_${i}.png`, blob: await (await fetch(`/data/synthetic/synthetic_${String(i).padStart(2, '0')}.png`)).blob() })));
+    await saveCapture({ scan: true, created: 1000, files });
+    await saveRun({ id: 'before', scan: 1000, full: true, photos: 12, name: 'Kitchen', status: 'finished', createdAt: 1000, splats: 5, ownSrc: true, state: new Blob(['x']), recon: {} });
+  });
+  await page.reload();
+  await page.locator('[data-scan="1000"] .run-menu').click();
+  await page.locator('.tilemenu button', { hasText: 'Train again' }).click();
+  await page.waitForFunction(() => { const b = document.getElementById('btn-go'); return b && !b.disabled && window.__splat.state === 'ready'; });
+  await page.evaluate(() => document.getElementById('btn-go').click());
+  await page.waitForFunction(() => window.__splat.state === 'train' && window.__splat.session, null, { timeout: 120_000 });
+  await page.evaluate(() => { window.__splat.session.exportRawState = async () => { throw new Error('out of memory'); }; });
+  await page.waitForFunction(() => /could not keep|saved/.test((window.__splat.flash && window.__splat.flash.text) || document.body.textContent), null, { timeout: 120_000 });
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(async () => (await (await import('/app/js/store.js')).listRuns()).map((r) => r.id))).toContain('before');
+  expect(await page.evaluate(() => document.body.textContent)).toContain('could not keep the result');
+});
