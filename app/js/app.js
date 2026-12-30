@@ -21,7 +21,7 @@ import { lookForServer, connect, sendScan, follow, jobOf, canSend, sayJob } from
 import { log, onLeave } from './stats.js';
 import { readHandoff, keepHandoff, leaveHandoff, returnSplat } from './handoff.js';
 import { buildSessionZip, fetchModel } from './session_io.js';
-import { PRESETS, REPO, DISCORD, DATA, ownSet } from './data.js';
+import { PRESETS, REPO, DISCORD, DATA, ARRIVAL_MARK, ownSet } from './data.js';
 // official demo scenes on the wall that are not bundled presets (Garden, The Lab, Camping)
 const EXTRA_PRESET_SPACES = ['42485456_3427', '42485456_9670', '42485456_7518'];
 const presetSpaceIds = () => new Set([...PRESETS.map((p) => p.spaceId).filter(Boolean), ...EXTRA_PRESET_SPACES]);
@@ -3519,13 +3519,7 @@ function renderControls() {
     enter.href = `https://arrival.space/${encodeURIComponent(S.share.id)}`;
     enter.target = '_blank';
     enter.rel = 'noopener';
-    // the arrival mark from the top bar leads the label — same place, same sign
-    const mark = document.querySelector('.brand-mark svg');
-    if (mark) {
-      const m = mark.cloneNode(true);
-      m.classList.add('enter-mark');
-      enter.appendChild(m);
-    }
+    enter.innerHTML = ARRIVAL_MARK;   // it leads to arrival.space: the sign of that, not of this app
     enter.appendChild(document.createTextNode('Enter space'));
     enter.title = 'Walk this creation on arrival.space';
     c.appendChild(enter);

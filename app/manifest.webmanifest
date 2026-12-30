@@ -8,8 +8,8 @@
   "background_color": "#0e1112",
   "theme_color": "#0e1112",
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "icons/splat-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/splat-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/splat-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }
