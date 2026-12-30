@@ -30,6 +30,7 @@
  * @property {number} [trainMaxDim]      training-scale max dimension override.
  *   Default: native resolution up to 1600, shrunk only if the whole set would
  *   blow the GPU target budget (see adaptiveTrainCap).
+ * @property {number} [trainAtMost=1600]  the same, but as an upper bound: the budget still counts
  * @property {number} [targetBudgetBytes=700e6]  GPU budget for the training
  *   target buffer (all images, 4 bytes a pixel).
  * @property {boolean} [stream=false]  photo files too many for the budget train at full size all the
@@ -78,7 +79,7 @@ export function adaptiveTrainCap(nImages, w, h, opts = {}) {
   if (opts.trainMaxDim) return Math.round(Math.min(opts.trainMaxDim, nat) * scale);
   if (scale !== 1) return Math.round(nat * scale);
   const native = Math.max(w, h);
-  const full = Math.min(native, TRAIN_MAX_DIM);
+  const full = Math.min(native, opts.trainAtMost || TRAIN_MAX_DIM);
   const [fw, fh] = fitDims(w, h, full);
   const bytes = nImages * fw * fh * 4;
   const budget = opts.targetBudgetBytes || TARGET_BUDGET_BYTES;
@@ -339,7 +340,7 @@ export async function decodeFrames(files, opts = {}) {
       let resized = false;
       const dims = source instanceof Blob ? await probeImageSize(source) : null;
       if (!trainCap && dims) {
-        const want = Math.min(opts.trainMaxDim || TRAIN_MAX_DIM, Math.max(dims.w, dims.h)), [fw, fh] = fitDims(dims.w, dims.h, want);
+        const want = Math.min(opts.trainMaxDim || opts.trainAtMost || TRAIN_MAX_DIM, Math.max(dims.w, dims.h)), [fw, fh] = fitDims(dims.w, dims.h, want);
         // photo files that would shrink below 0.6 of their size to fit all at once: kept small here,
         // for the points' colours. MEASURED 2026-12-24 on photographs never trained on: camping's
         // 1014 (557 px or in turns at 1600) 29.0 dB both, with 58 and 72 % of the fine detail;

@@ -4,6 +4,35 @@ What we tried, what it did, what it cost. Newest first. PSNR numbers are
 held-out (eval8) unless noted; "noise band" on repeated truck 40k runs is
 about ±0.1 dB.
 
+## 2026-12-30 (the phone's Standard: 960 px, more splats, small pictures first)
+
+The user, looking at close-ups: 960 px looks sharper than 480. The first score said no difference; it was
+taken with the pictures shrunk to 960 px. Scored at the video's own 1920 px it is there. Phone trainer
+settings, 8000 steps, fixed cameras, photographs never trained on, LPIPS on full-size cuts, plate (23 + 6
+photographs) / camping (99 + 14), RTX 5080:
+
+| trained at | SH | growth a refine | steps | plate | camping |
+|---|---|---|---|---|---|
+| 480 px (Standard until today) | 0 | 5 % | 8 k | .236 | .295 |
+| 960 | 0 | 5 % | 8 k | .226 | .279 |
+| 480 | 0 | 5 % | 20 k | .191 | .248 |
+| 480 | 1 | 15 % | 8 k | .206 | .273 |
+| 960 | 1 | 15 % | 8 k | .184 | .246 |
+| 1280 | 1 | 15 % | 8 k | .184 | .246 |
+| **480 for 4 k, then 960**, 280 k splats | 1 | 15 % | 8 k | **.184** | **.256** |
+| the same, 300 k splats | 1 | 25 % | 5 k | .224 | .284 |
+| 960, 600 k splats | 1 | 15 % | 12 k | .161 | .217 |
+
+At 5 % a refine a short run ends before there are splats enough for the detail. The first half on small copies
+(`startSmall`, trainer.js) costs nothing. **Time** on the Ryzen's own graphics chip, camping: 335 s before,
+684 s now, 921 s with every step at 960 px and up to 600 k. No phone measured yet. Pictures on the card for 119
+frames: 308 MB, was 62; the phone's budget for them is 280 MB without the small copies, more photographs
+get smaller. dB hardly moves (two equal runs differ by up to 0.8).
+
+**Motion blur**, spectrum by direction, checked on a frame blurred on purpose: a typical frame of both videos holds
+700-850 px of detail along the blur, 1300 or more across it. Not the limit yet at these settings. The picker's
+512 px thumbnail misses some of it, but a score at full size finds only slightly sharper frames (900 -> 965).
+
 ## 2026-12-23 (the solve from scratch: why camping bent, a cup on a white table, and three fixes)
 
 **Live** since 08:02Z: 4175e67 (video upload starts from the tracker's positions, guided

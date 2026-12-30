@@ -182,12 +182,14 @@ function deviceDefaults() {
   return phone
     // 8k cycles: a phone's first run should hit the magic moment in a few
     // minutes — the done screen offers more cycles for anyone who wants them
+    // 960 px, degree 1 and quick growth instead of 480 px and 0: clearly sharper at the same 8k,
+    // about twice the time (lab log 2026-12-30)
     // solve: the camera-solve tier (SOLVE_TIERS in the library) — phones stay
     // on the lean solve, desktops take the middle tier; the precise tier is
     // the High/Showcase macro's (a ten-minute solve behind a two-minute
     // draft training was the complaint, 2026-09-09)
-    ? { v: 2, res: 480, feat: 0, buf: 1, sh: 0, iters: 8000, splats: 0, lod: false, mcmc: false, solve: 'quick', av: { ...AV_DEFAULTS } }
-    : { v: 2, res: 0, feat: 0, buf: 1, sh: 3, iters: 0, splats: 0, lod: false, mcmc: false, solve: 'standard', av: { ...AV_DEFAULTS } };
+    ? { v: 3, res: 960, feat: 0, buf: 1, sh: 1, iters: 8000, splats: 0, lod: false, mcmc: false, solve: 'quick', av: { ...AV_DEFAULTS } }
+    : { v: 3, res: 0, feat: 0, buf: 1, sh: 3, iters: 0, splats: 0, lod: false, mcmc: false, solve: 'standard', av: { ...AV_DEFAULTS } };
 }
 function loadSettings() {
   const d = deviceDefaults();
@@ -195,7 +197,9 @@ function loadSettings() {
     const saved = JSON.parse(localStorage.getItem('splatjs_settings') || 'null');
     // v gates out saves from older panel layouts (e.g. the phone-preset
     // button that wrote sh 0 onto desktops)
-    const m = saved && saved.v === 2 ? { ...d, ...saved } : d;
+    const m = saved && saved.v >= 2 ? { ...d, ...saved, v: d.v } : d;
+    // a phone that saved the old Standard (480 px, degree 0) as it was: the new one
+    if (d.res === 960 && saved && saved.v === 2 && m.res === 480 && m.sh === 0 && m.iters !== 10000 && m.iters <= 20000 && !m.splats && m.buf === 1 && m.solve === d.solve) Object.assign(m, { res: d.res, sh: d.sh, iters: d.iters });
     m.av = { ...AV_DEFAULTS, ...(saved && saved.av || {}) };
     if (m.av.crops === true) m.av.crops = 'face'; else if (m.av.crops === false) m.av.crops = 'off';   // saves from the boolean toggle
     // saved sh 2 predates the degree-3 default: those sessions were silently
@@ -220,7 +224,7 @@ function qualityMacros() {
   const d = deviceDefaults();
   return {
     draft:    { res: 480,   buf: 1, sh: 0,    iters: 10000,  splats: 0, solve: 'quick' },
-    standard: { res: d.res, buf: 1, sh: d.sh, iters: 0,      splats: 0, solve: d.solve },
+    standard: { res: d.res, buf: 1, sh: d.sh, iters: d.iters, splats: 0, solve: d.solve },
     high:     { res: 1280,  buf: 1, sh: 3,    iters: 40000,  splats: 0, solve: 'standard' },
     showcase: { res: 1280,  buf: 1, sh: 3,    iters: 100000, splats: 0, solve: 'standard' },
   };
@@ -1937,11 +1941,15 @@ async function startPrep() {
     // settings -> session options: res caps the input scale, the working
     // buffer scales the supervision grid on top of whatever that yields
     const st = S.settings;
+    const phoneClass = matchMedia('(any-pointer: coarse)').matches &&
+      Math.min(screen.width, screen.height) <= 820;
+    const phoneSharp = phoneClass && st.res === 960 && !S.avatarOpts;   // the phone's Standard size: up to 960 px, as far as its memory allows
     const frames = (st.res || st.feat || st.buf !== 1 || EVAL.on) ? {
       // benchmark mode pins NATIVE resolution: the adaptive memory budget
       // otherwise downscales big sets silently (truck-251 lands at 645px)
       // and PSNR at reduced resolution reads ~1 dB better than the papers'
-      trainMaxDim: st.res === -1 ? (S.setMaxDim || undefined) : (st.res || (EVAL.on ? 1600 : undefined)),   // -1: the pictures' own size (as far as the memory budget allows)
+      ...(phoneSharp ? { trainAtMost: 960, targetBudgetBytes: 280e6 } : {}),
+      trainMaxDim: phoneSharp ? undefined : st.res === -1 ? (S.setMaxDim || undefined) : (st.res || (EVAL.on ? 1600 : undefined)),   // -1: the pictures' own size (as far as the memory budget allows)
       trainScale: st.buf !== 1 ? st.buf : undefined,
       ...(st.feat ? { featMaxDim: st.feat } : {}),
     } : undefined;
@@ -1999,13 +2007,14 @@ async function startPrep() {
     // Auto splat budget: sized from the CYCLE budget, not just the solve —
     // the measured capacity law (~15 splats/cycle classic, ~35 under MCMC),
     // clamped to the device class. Explicit user choices always win.
-    const phoneClass = matchMedia('(any-pointer: coarse)').matches &&
-      Math.min(screen.width, screen.height) <= 820;
     if (!st.splats) {
       trainerOpts.maxSplats = Math.max(150000, Math.min(phoneClass ? 600000 : 2000000,
         Math.round(S.maxIters * (mcmcActive ? 35 : 15))));
       trainerOpts.capMult = 8; // growth must reach the computed cap from a lean seed
     }
+    // a short run at 960 px: at 5 % a refine it ends before there are splats enough for the detail
+    const quick = phoneSharp && S.maxIters <= 10000;
+    if (quick && mcmcActive) trainerOpts.growRate = 0.15;
     // engine auto-select (measured 2026-08-30): v2 wins short/medium
     // budgets (+0.3..0.6 up to ~75k cycles), v1 wins marathons and stays
     // the phone engine (v2's SSIM passes cost ~1.8x time + GPU memory).
@@ -2025,6 +2034,7 @@ async function startPrep() {
       evalSplit: EVAL.on ? EVAL.split : 0,
       initTarget: lodOn ? 250000 : (st.splats ? Math.round(st.splats / 4) : (phoneClass ? 60000 : undefined)),
       maxViewW: mvW, maxViewH: mvH,
+      ...(quick ? { startSmall: { dim: 480, until: Math.round(S.maxIters / 2) } } : {}),
       ...(S.avatarOpts ? S.avatarOpts.session : {}),
       // phones: iOS jetsams the tab long before the GPU is the limit —
       // decode-to-target (in the library), 720px features, a smaller SIFT

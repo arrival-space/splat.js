@@ -9,6 +9,19 @@ import {
 import { rodrigues, m3mul, makeRng } from '../sfm/geometry.js';
 import { createGpu } from '../gpu/context.js';
 
+/** a picture (4 bytes a pixel, the fourth 0 where there is none) made smaller: the mean of the pixels
+ *  under each new one, none where most of them are missing */
+export function shrink(rgba, W, H, w, h) {
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const x0 = Math.floor(x * W / w), x1 = Math.ceil((x + 1) * W / w), y0 = Math.floor(y * H / h), y1 = Math.ceil((y + 1) * H / h);
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let j = y0; j < y1; j++) for (let i = x0; i < x1; i++) { const p = (j * W + i) * 4; if (rgba[p + 3]) { r += rgba[p]; g += rgba[p + 1]; b += rgba[p + 2]; n++; } }
+    if (2 * n >= (x1 - x0) * (y1 - y0)) { const p = (y * w + x) * 4; out[p] = r / n; out[p + 1] = g / n; out[p + 2] = b / n; out[p + 3] = 255; }
+  }
+  return out;
+}
+
 export class GSTrainer {
   /** opts.gpu: a GpuContext from createGpu() — share ONE device between the
    *  trainer and the SIFT matcher. When omitted, a private one is created. */
@@ -298,6 +311,15 @@ export class GSTrainer {
       total = this.slots.length * this.slotPx;
     }
     const limit = this.device.limits.maxStorageBufferBindingSize;
+    // opts.startSmall { dim, until }: the first steps on small copies of the pictures. Coarse shapes
+    // do not need the pixels: 4000 of 8000 steps at 480 px, the rest at 960, is as sharp as all at 960
+    this.smallUntil = 0;
+    const { dim: smallDim = 0, until: smallUntil = 0 } = this.opts.startSmall || {};
+    if (smallUntil > 0 && !own && !images.some((im) => im.alpha) && this.camMeta.every((m) => Math.max(m.w, m.h) > 1.2 * smallDim)) {
+      let at = total;
+      const small = this.camMeta.map((m) => { const q = smallDim / Math.max(m.w, m.h), w = Math.round(m.w * q), h = Math.round(m.h * q), o = at; at += w * h; return { w, h, offset: o }; });
+      if (at * 4 <= limit) { this.camMeta.forEach((m, i) => { m.small = small[i]; }); total = at; this.smallUntil = smallUntil; }
+    }
     if (total * 4 > limit) {
       throw new Error(`training targets (${(total * 4 / 1e6).toFixed(0)}MB) exceed the device ` +
         `binding limit (${(limit / 1e6).toFixed(0)}MB) — reduce image count or resolution`);
@@ -308,6 +330,7 @@ export class GSTrainer {
     if (!own) for (const meta of this.camMeta) {
       const im = images[meta.imgIdx], n = this._writePicture(meta, im.rgba, im.alpha);
       nInvalid += n.invalid; nEmpty += n.empty; nPartial += n.partial;
+      if (meta.small) this._writePicture(meta.small, shrink(im.rgba, meta.w, meta.h, meta.small.w, meta.small.h), null);
     }
     if (nEmpty || nPartial || nInvalid) {
       console.log(`[trainer] targets: ${((total - nEmpty - nPartial - nInvalid) / total * 100).toFixed(1)}% subject, `
@@ -1047,6 +1070,12 @@ export class GSTrainer {
     this._writePicture(meta, rgba, null);
   }
 
+  /** a camera as it is for the small copy of its picture */
+  _smallCam({ small, ...m }) {
+    const x = small.w / m.w, y = small.h / m.h;
+    return { ...m, ...small, f: m.f * x, fy: (m.fy ?? m.f) * y, cx: m.cx * x, cy: m.cy * y };
+  }
+
   /** the camera of the next step: any but the holdout and the excluded (e.g. motion-blurred)
    *  ones, and with its picture here */
   _pickCam() {
@@ -1073,26 +1102,26 @@ export class GSTrainer {
   stepOnce() {
     const d = this.device;
     const ci = this._pickCam();
-    const meta = this.camMeta[ci];
+    const small = this.iter < this.smallUntil, meta = small ? this._smallCam(this.camMeta[ci]) : this.camMeta[ci];
+    const u = small ? this._camUniform(meta, 1, meta.offset, ci) : this.camUniforms[ci];
     this.lastCam = ci; // which camera this step trains on (UI pulse)
     if (this.shK && (this.opts.shRamp ?? true)) {
       // INRIA-style band ramp: one SH degree per 1000 iters
       // (opts.shRamp = false trains full degree from step 0, Brush-style)
-      this.camUniforms[ci][32] = Math.min(this.shDeg, Math.floor(this.iter / 1000));
+      u[32] = Math.min(this.shDeg, Math.floor(this.iter / 1000));
     }
     // robust-loss threshold (misc3.y): kappa x running mean per-pixel loss,
     // active after warmup so the static scene converges before tiles are
     // voted out as transients (0 = off; the shader ignores it)
-    this.camUniforms[ci][33] =
+    u[33] =
       (this.opts.robustLoss && this.meanPerr && this.iter > (this.opts.robustWarmup ?? 2000))
         ? this.opts.robustLoss * this.meanPerr : 0;
     if (this.opts.randomBg) {
       // random background per step (misc.xyz): mask-empty pixels target it,
       // the render composites onto it — see makeRenderSrc randBg
-      const u = this.camUniforms[ci];
       u[24] = this.rand(); u[25] = this.rand(); u[26] = this.rand();
     }
-    this._writeTrainUniforms(this.camUniforms[ci]);
+    this._writeTrainUniforms(u);
     d.queue.writeBuffer(this.bufTileCnt, 0, this.tileZero);
     this.iter++;
     this.pixelsSeen += meta.w * meta.h;

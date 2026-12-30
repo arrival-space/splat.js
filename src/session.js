@@ -94,6 +94,7 @@ export function undistortFrames(frames, recon) {
  * @property {string[]} [evalFrames]  explicit test set by frame name (overrides evalSplit;
  *   a fixed ruler when the frame set itself is what varies, e.g. video extraction variants)
  * @property {object} [sfm]              SfmOptions passed to solve()
+ * @property {{ dim: number, until: number }} [startSmall]  the first `until` steps on pictures of `dim` px
  * @property {object} [trainer]          extra GSTrainer options (shDeg, ...)
  * @property {object} [frames]           FrameOptions passed to load()
  */
@@ -472,6 +473,7 @@ export class Session {
       // default (gs/shaders.js randBg) — the thing that keeps splats out of
       // the cleared area at full photometric strength
       ...(masked && this.frames && this.frames.some((f) => f.emptyFrac > 0) ? { randomBg: true } : {}),
+      ...(this.opts.startSmall ? { startSmall: this.opts.startSmall } : {}),
       ...this.opts.trainer, ...extra.trainer,
       gpu: this.gpu,
     };
