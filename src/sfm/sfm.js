@@ -136,6 +136,9 @@ function likelyPairs(n, all, shared, most = Math.max(30, Math.min(60, 20000 / n)
   return all.filter(([i, j], k) => take[k] || j - i <= NEXT);
 }
 
+/** without a message it is the worker's file that did not come */
+const workerFailed = (name, err) => new Error(`${name} worker: ${err.message || 'could not be loaded'}`);
+
 /** jobs on a pool of pairworker.js, in batches: message(job) is what a worker gets, take(result)
  *  what it answers */
 async function onPairWorkers(jobs, message, take, count, checkAbort) {
@@ -152,7 +155,7 @@ async function onPairWorkers(jobs, message, take, count, checkAbort) {
           done += e.data.out.length;
           if (done >= jobs.length) resolve(); else feed(wk);
         };
-        wk.onerror = (err) => reject(new Error('pair worker: ' + (err.message || err)));
+        wk.onerror = (err) => reject(workerFailed('pair', err));
         wk.postMessage({ batch: slice.map(message) });
       };
       workers.forEach(feed);
@@ -438,7 +441,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
           if (doneF === n) resolve();
           else feed(wk);
         };
-        wk.onerror = (err) => reject(new Error('feature worker: ' + (err.message || err)));
+        wk.onerror = (err) => reject(workerFailed('feature', err));
         // fine-scale defaults: firstOctave -1 (upsampled octave) flooded the
         // contrast-sorted cap with poorly-localized features and warped truck
         // to 8.5% ATE; firstOctave 0 + 1800 feats = 0.04% on truck AND train
@@ -533,7 +536,7 @@ async function runSfMOnce(images, log, sampleColor, opts = {}) {
               if (doneR === starved.length) resolve();
               else feed(wk);
             };
-            wk.onerror = (err) => reject(new Error('feature worker: ' + (err.message || err)));
+            wk.onerror = (err) => reject(workerFailed('feature', err));
             wk.postMessage({
               id, gray: images[id].gray, w: images[id].fw, h: images[id].fh,
               maxFeats: opts.siftFeats || 3900, firstOctave: -1, peakScale: rescuePeak,

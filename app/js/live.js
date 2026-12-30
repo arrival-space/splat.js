@@ -16,6 +16,7 @@ import { upright, stood } from '../../src/upright.js';
 import { shareButton } from './capture_file.js';
 import { fit, startPreview } from './preview.js';
 import { flight } from './flight.js';
+import { installApp } from './offline.js';
 import { LiveSplats } from './live_splats.js';
 import { camCentre } from './viewport.js';
 import { readHandoff, leaveHandoff } from './handoff.js';
@@ -210,7 +211,7 @@ function startWorkers(w, h) {
   const mk = (role, extra, transfer) => {
     const k = new Worker(new URL('./live_worker.js', import.meta.url), { type: 'module' });
     k.onmessage = (e) => on[e.data.type](e.data);
-    k.onerror = (e) => { $('say').textContent = `${role}: ${e.message || 'worker failed'}`; };
+    k.onerror = (e) => { $('say').textContent = e.message ? `${role}: ${e.message}` : 'A part of the app did not load. Check the connection and open it again.'; };
     k.postMessage({ type: 'start', role, w, h, ...extra }, transfer);
     return k;
   };
@@ -929,6 +930,7 @@ $('go-away').addEventListener('click', leave);
 $('topc').addEventListener('click', sendKept);
 Promise.resolve(navigator.gpu?.requestAdapter()).catch(() => null).then((gpu) => { if (!gpu) $('err').textContent = 'This browser can take the photos, but not make the splat: it has no WebGPU. On an iPhone that needs iOS 26, on Android Chrome.'; });
 if (location.hash.length > 1) connect(location.hash.slice(1));
+installApp(true);
 addEventListener('resize', resize);
 onLeave(() => { if (begun && !done) log('scan_left', { photos: photos.length, s: Math.round((performance.now() - begunAt) / 1000) }); });
 resize();

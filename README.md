@@ -80,7 +80,9 @@ hosted demo.
 - A browser with WebGPU: current Chrome, Edge, Firefox and Safari, iPhones
   included, without flags or extensions.
 - Optional: install it as a PWA (the browser's install button, or *Add to
-  Home Screen* on iOS) to give the capture tool its own icon and window.
+  Home Screen* on iOS) to give the capture tool its own icon and window. After
+  the first start with a network it works without one too: filming, solving,
+  training and export. Sharing, sign-in and the example scenes need a network.
 
 ## Measured quality
 

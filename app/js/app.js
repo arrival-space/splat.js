@@ -33,6 +33,7 @@ const USER_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true" class="ai">' +
   '<circle cx="12" cy="8" r="3.4"/><path d="M4.8 20c.6-3.6 3.6-5.6 7.2-5.6s6.6 2 7.2 5.6"/></svg>';
 import { Viewport, camCentre } from './viewport.js';
 import { flight } from './flight.js';
+import { installApp, partMissing } from './offline.js';
 import { Developer, fitRect } from './develop.js';
 import { Chart } from './chart.js';
 import { bmp, readyBmp, sizedUrl } from './img.js';
@@ -590,17 +591,13 @@ function boot() {
   });
   window.__splat = S;          // console access
   window.__vp = () => vp;      // console access (camera state)
-  // installable PWA: the worker is a no-op (no caching), the manifest does
-  // the rest. Relative URL -> correct scope on every deploy base path.
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-  }
   showIntro();
   if (MCMC_ON) {
     flash(`MCMC experimental set armed${ITERS_OVERRIDE ? ` · ${ITERS_OVERRIDE.toLocaleString()} cycles` : ''} — sticky this session (?mcmc=0 clears)`, 6000);
   }
   const mp = new URLSearchParams(location.search);
   const viewing = mp.get('space') || mp.get('model');
+  installApp(!viewing);   // somebody who opened a link is not asked to download the whole app
   // sent by somebody, not opened from the wall: the scene, and little else around it
   document.documentElement.classList.toggle('bylink', !!viewing && !document.referrer.startsWith(new URL('.', document.baseURI).href.slice(0, -1)));
   if (mp.get('details')) {
@@ -2280,7 +2277,14 @@ function solveFailed(why) {
   c.className = 'upcard failcard';
   c.id = 'failcard';
   const gpuTrouble = /DXGI|DEVICE_REMOVED|D3D12|requestDevice|GPUAdapter|WebGPU|graphics device|device lost|Vulkan/i.test(why);
-  c.innerHTML = gpuTrouble ? `
+  c.innerHTML = partMissing(why) ? `
+    <b>${navigator.onLine ? 'A part of the app did not load' : 'No connection'}</b>
+    <p class="fail-why">Your photos are fine, and still here. A part of the app is not on this device yet.</p>
+    <ul class="fail-tips">
+      <li><b>Connect, then start again.</b> The splat is made on this device, the network is only for the app itself.</li>
+      <li><b>Next time without a network:</b> open the app once with one, and wait a minute.</li>
+    </ul>
+    <div class="upcard-row"><button class="btn btn-accent" id="fail-ok">Got it</button></div>` : gpuTrouble ? `
     <b>Your graphics device stalled</b>
     <p class="fail-why">${esc(why)}</p>
     <ul class="fail-tips">

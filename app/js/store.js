@@ -11,10 +11,20 @@ const DB = 'splatjs';
 const STORE = 'captures';
 const keyOf = (rec) => (rec.scan ? rec.created : 'last');
 
+/** The browser may throw stored things away when the device runs full: asked once a page, it does
+ *  not (Chrome and Safari decide by themselves, an installed app is granted it) */
+let asked = false;
+function keepStorage() {
+  if (asked) return;
+  asked = true;
+  navigator.storage?.persist?.().catch(() => {});
+}
+
 function openDb() { return openDb2(); } // single opener — see openDb2 below
 
 /** rec: { kind: 'photos'|'video', scan, created, files: [{ name, blob }] } */
 export async function saveCapture(rec) {
+  keepStorage();
   const d = await openDb();
   return new Promise((res, rej) => {
     const tx = d.transaction(STORE, 'readwrite');
@@ -74,6 +84,7 @@ const tx1 = (d, mode, fn) => new Promise((res, rej) => {
  *  preview, photos?: how many the scan had then, behind?: its link still shows
  *  what was shared before it } */
 export async function saveRun(rec) {
+  keepStorage();
   const d = await openDb2();
   await tx1(d, 'readwrite', (s) => s.put(rec));
   pruneRuns().catch(() => {});
